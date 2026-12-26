@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from itertools import combinations
 from pathlib import Path
 from time import time
 
 from memory.batch import CompactionBatch
+from memory.centroids import Centroid, closest, neighbors, similarities
 from memory.compaction import sanitize_journal_summary
 from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
 from ollama_client import Ollama, OllamaError
@@ -41,70 +40,36 @@ def _embed_entries(
     return vectors
 
 
-def _vector_sums(rows: Iterable[sqlite3.Row]) -> dict[int, list[float]]:
-    return {row["id"]: json.loads(row["vector_sum"]) for row in rows}
+def _centroids(rows: Iterable[sqlite3.Row]) -> dict[int, Centroid]:
+    return {row["id"]: Centroid(tuple(json.loads(row["vector_sum"]))) for row in rows}
 
 
-def _dot(left: Sequence[float], right: Sequence[float]) -> float:
-    return math.fsum(a * b for a, b in zip(left, right, strict=True))
-
-
-def _topic_similarities(
-    sums: dict[int, list[float]],
-) -> Iterator[tuple[int, int, float]]:
-    """Yield each nonzero pair once in input order so merges keep the first match."""
-    norms = {key: math.hypot(*values) for key, values in sums.items()}
-    nonzero = (key for key, norm in norms.items() if norm)
-    for left, right in combinations(nonzero, 2):
-        score = _dot(sums[left], sums[right]) / (norms[left] * norms[right])
-        yield left, right, score
-
-
-def _neighbors(sums: dict[int, list[float]]) -> dict[int, list[dict[str, float]]]:
-    neighbors: dict[int, list[dict[str, float]]] = {key: [] for key in sums}
-    for left, right, score in _topic_similarities(sums):
-        rounded = round(max(-1.0, min(1.0, score)), 4)
-        neighbors[left].append({"id": right, "score": rounded})
-        neighbors[right].append({"id": left, "score": rounded})
-    for matches in neighbors.values():
-        matches.sort(key=lambda item: (-item["score"], item["id"]))
-    return neighbors
+def _load_centroids(db: sqlite3.Connection) -> dict[int, Centroid]:
+    return _centroids(db.execute("SELECT id,vector_sum FROM topics ORDER BY id"))
 
 
 def _assign_topic(
     db: sqlite3.Connection,
-    sums: dict[int, list[float]],
+    centroids: dict[int, Centroid],
     vector: Sequence[float],
     timestamp: int,
     threshold: float,
 ) -> tuple[int, float | None]:
     """Return the assigned topic and the best score before updating centroids."""
-    best = None
-    score = None
-    for topic_id, values in sums.items():
-        norm = math.hypot(*values)
-        if not norm:
-            continue
-        # The client already normalizes each incoming embedding.
-        similarity = max(-1.0, min(1.0, _dot(values, vector) / norm))
-        if score is None or similarity > score:
-            best, score = topic_id, similarity
-
+    best, score = closest(centroids, vector)
     if best is None or score is None or score < threshold:
         best = db.execute(
             "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,?)",
             (json.dumps(vector), timestamp),
         ).lastrowid
         assert best is not None
-        sums[best] = list(vector)
+        centroids[best] = Centroid(tuple(vector))
     else:
-        values = sums[best]
-        for index, value in enumerate(vector):
-            values[index] += value
+        centroids[best] = centroids[best].plus(vector)
         db.execute(
             """UPDATE topics SET vector_sum=?, count=count+1,
                updated=max(updated,?) WHERE id=?""",
-            (json.dumps(values), timestamp, best),
+            (json.dumps(centroids[best].vector_sum), timestamp, best),
         )
     return best, score
 
@@ -191,43 +156,34 @@ class Topics:
 
     @staticmethod
     def _merge_summary(left: str, right: str) -> str:
-        parts = [
-            value
-            for value in (
-                sanitize_journal_summary(left),
-                sanitize_journal_summary(right),
-            )
-            if value
-        ]
-        return " ".join(parts)[:1200]
+        parts = (sanitize_journal_summary(value) for value in (left, right))
+        return " ".join(part for part in parts if part)[:1200]
 
-    def _merge_similar_topics(self, db: sqlite3.Connection, threshold: float) -> int:
+    def _merge_similar_topics(
+        self, db: sqlite3.Connection, centroids: dict[int, Centroid], threshold: float
+    ) -> int:
         merged = 0
         while True:
-            rows = db.execute(
-                """SELECT id,vector_sum,count,updated,title,summary,summarized
-                   FROM topics ORDER BY id"""
-            )
-            topics = {row["id"]: row for row in rows}
-            sums = _vector_sums(topics.values())
-            for left, right, score in _topic_similarities(sums):
+            for left, right, score in similarities(centroids):
                 if score >= threshold:
                     break
             else:
                 return merged
 
-            winner, loser = topics[left], topics[right]
-            merged_vector = [
-                a + b for a, b in zip(sums[left], sums[right], strict=True)
-            ]
+            winner, loser = db.execute(
+                """SELECT count,updated,title,summary,summarized FROM topics
+                   WHERE id IN (?,?) ORDER BY id""",
+                (left, right),
+            )
+            centroids[left] = centroids[left].plus(centroids.pop(right).vector_sum)
             winner_title = winner["title"] or loser["title"]
             db.execute(
                 "UPDATE entries SET topic=? WHERE topic=?",
-                (winner["id"], loser["id"]),
+                (left, right),
             )
             db.execute(
                 "UPDATE compactions SET topic_id=? WHERE topic_id=?",
-                (winner["id"], loser["id"]),
+                (left, right),
             )
             db.execute(
                 """UPDATE topics
@@ -235,23 +191,25 @@ class Topics:
                        summarized=?
                    WHERE id=?""",
                 (
-                    json.dumps(merged_vector),
+                    json.dumps(centroids[left].vector_sum),
                     winner["count"] + loser["count"],
                     max(winner["updated"], loser["updated"]),
                     winner_title,
                     self._merge_summary(winner["summary"], loser["summary"]),
                     max(winner["summarized"], loser["summarized"]),
-                    winner["id"],
+                    left,
                 ),
             )
-            db.execute("DELETE FROM topics WHERE id=?", (loser["id"],))
+            db.execute("DELETE FROM topics WHERE id=?", (right,))
             merged += 1
 
     def merge_similar_topics(self, threshold: float) -> int:
         if not -1 <= threshold <= 1:
             raise ValueError("Invalid topic merge threshold")
         with self.connect() as db:
-            return self._merge_similar_topics(db, threshold)
+            # A threshold change with no matches can finish during compaction.
+            db.execute("BEGIN")
+            return self._merge_similar_topics(db, _load_centroids(db), threshold)
 
     def _validate_assignment(self, client: Ollama, threshold: float) -> None:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
@@ -292,12 +250,12 @@ class Topics:
             topics = db.execute(
                 "SELECT id, vector_sum, summary FROM topics ORDER BY id"
             ).fetchall()
-            sums = _vector_sums(topics)
+            centroids = _centroids(topics)
             summaries = {row["id"]: row["summary"] for row in topics}
             batches: dict[int, CompactionBatch] = {}
             for item, vector in zip(entries, vectors, strict=True):
                 topic_id, score = _assign_topic(
-                    db, sums, vector, item.timestamp, threshold
+                    db, centroids, vector, item.timestamp, threshold
                 )
                 entry_id = db.execute(
                     """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,score,threshold)
@@ -332,7 +290,7 @@ class Topics:
                     (summary, batch.last_id, entries[-1].timestamp, batch.topic_id),
                 )
                 batch.record(db, summary, duration_ms)
-            self._merge_similar_topics(db, threshold)
+            self._merge_similar_topics(db, centroids, threshold)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
@@ -394,9 +352,7 @@ class Topics:
                 client, ((row["source"], row["message"]) for row in rows)
             )
             db.execute("BEGIN IMMEDIATE")
-            sums = _vector_sums(
-                db.execute("SELECT id, vector_sum FROM topics ORDER BY id")
-            )
+            centroids = _load_centroids(db)
             for row, vector in zip(rows, vectors, strict=True):
                 if (
                     db.execute(
@@ -406,7 +362,7 @@ class Topics:
                 ):
                     continue
                 topic_id, score = _assign_topic(
-                    db, sums, vector, row["timestamp"], threshold
+                    db, centroids, vector, row["timestamp"], threshold
                 )
                 db.execute(
                     "UPDATE entries SET topic=?,score=?,threshold=?,vector=? WHERE id=?",
@@ -514,7 +470,7 @@ class Topics:
                 (compaction_limit,),
             ).fetchall()
 
-        neighbors = _neighbors(_vector_sums(rows))
+        related = neighbors(_centroids(rows))
         topics = [
             {
                 "id": row["id"],
@@ -525,7 +481,7 @@ class Topics:
                 "pending_entries": row["pending_entries"],
                 "compactions": row["compactions"],
                 "last_compacted_at": row["last_compacted_at"],
-                "related": neighbors[row["id"]],
+                "related": related[row["id"]],
             }
             for row in rows
         ]
