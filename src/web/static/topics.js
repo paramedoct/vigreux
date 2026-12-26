@@ -14,12 +14,17 @@ const stamp = new Intl.DateTimeFormat("ko-KR", {
   month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 const duration = ms => Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}초` : "–";
-let topics = [];
-let compactions = [];
+const topics = new Map();
 let oldest = false;
 let lastContent;
 let score;
 let saving = false;
+
+async function requestJSON(url, options = {}, timeout = 6500) {
+  const response = await fetch(url, {...options, signal: AbortSignal.timeout(timeout)});
+  if (!response.ok) throw new Error();
+  return response.json();
+}
 
 function connection(label, state) {
   const node = byId("connection");
@@ -29,7 +34,7 @@ function connection(label, state) {
   byId("alert").textContent = state === "error" ? label : "";
 }
 
-function monitor(data) {
+function monitor(data, queued) {
   const work = data.processing;
   if (data.error) connection(data.error, "error");
   else connection("연결됨", "ready");
@@ -44,7 +49,6 @@ function monitor(data) {
   else if (work.topic_id) task = `요약 중 #${work.topic_id}`;
   else if (work.batch_entries) task = `처리 중 · ${entries(work.batch_entries)}`;
   byId("work").textContent = task;
-  const queued = data.topics.filter(topic => topic.pending);
   const remaining = work.consolidation_remaining || queued.reduce((n, t) => n + t.pending_entries, 0);
   byId("pending").textContent = entries(remaining);
   byId("queue").textContent = `토픽 ${queued.length}개 · 로그 ${entries(remaining)}`;
@@ -88,12 +92,10 @@ byId("threshold").onsubmit = async event => {
   minimum.disabled = byId("save").disabled = true;
   byId("feedback").textContent = "저장 중…";
   try {
-    const response = await fetch("/api/recall/settings", {
+    const result = await requestJSON("/api/recall/settings", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({min_score: value}), signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) throw new Error();
-    const result = await response.json();
+      body: JSON.stringify({min_score: value}),
+    }, 8000);
     setScore(result.min_score);
     byId("feedback").textContent = "저장했습니다.";
   } catch {
@@ -107,9 +109,7 @@ byId("threshold").onsubmit = async event => {
 
 async function entryPage(path, before) {
   const url = before ? `${path}?before=${before}` : path;
-  const response = await fetch(url, {signal: AbortSignal.timeout(6500)});
-  if (!response.ok) throw new Error();
-  const page = await response.json();
+  const page = await requestJSON(url);
   const lines = page.entries.reverse().map(entry => {
     const at = new Date(entry.timestamp / 1000);
     return `${journalDate.format(at)} ${clock.format(at)} ${entry.source}: ${entry.message || "(빈 메시지)"}`;
@@ -242,8 +242,8 @@ function row(topic, open) {
   const time = item.querySelector("time");
   time.dateTime = at.toISOString();
   time.textContent = minute.format(at);
-  const logs = item.querySelector(".logs");
-  rawButton(logs, "topics", topic.id, topic.count, `토픽 #${topic.id} · 저널 원본`);
+  const title = `토픽 #${topic.id} · 저널 원본`;
+  rawButton(item.querySelector(".logs"), "topics", topic.id, topic.count, title);
   const text = item.querySelector(".text");
   if (topic.pending) append(text, "span", `대기 ${entries(topic.pending_entries)}`).className = "pending";
   text.append(topic.summary || "첫 요약 대기 중");
@@ -253,17 +253,17 @@ function row(topic, open) {
   const recent = last ? `최근 요약 ${new Date(last * 1000).toLocaleString("ko-KR")}` : "요약 이력 없음";
   const meta = append(extra, "p", `#${topic.id} · `);
   const source = append(meta, "button", "");
-  rawButton(source, "topics", topic.id, topic.count, `토픽 #${topic.id} · 저널 원본`);
+  rawButton(source, "topics", topic.id, topic.count, title);
   source.prepend("저널 원본 ");
   meta.append(` · 요약 ${topic.compactions}회 · ${recent}`);
   if (topic.related.length) {
     append(extra, "h3", "유사 토픽");
     for (const match of topic.related.slice(0, 5)) {
-      const other = topics.find(t => t.id === match.id);
+      const other = topics.get(match.id);
       append(extra, "p", `#${match.id} · ${match.score.toFixed(4)}　${other?.summary || ""}`);
     }
   }
-  for (const entry of compactions.filter(c => c.topic_id === topic.id)) {
+  for (const entry of topic.history) {
     const heading = append(extra, "h3", `${stamp.format(entry.at * 1000)} · `);
     const source = append(heading, "button", "");
     rawButton(source, "compactions", entry.id, entry.input_count, `요약 #${entry.id} · 저널 원본`);
@@ -274,10 +274,10 @@ function row(topic, open) {
   return item;
 }
 
-function renderQueue() {
+function renderQueue(queued) {
   const queue = byId("consolidation-queue");
   queue.replaceChildren();
-  for (const topic of topics.filter(t => t.pending)) {
+  for (const topic of queued) {
     const button = append(queue, "button", `#${topic.id} · 대기 ${entries(topic.pending_entries)} · ${topic.summary || "첫 요약 대기 중"}`);
     button.onclick = () => {
       if (!byId("query").hidden) search(false);
@@ -290,10 +290,11 @@ function renderQueue() {
 }
 
 function render() {
-  const count = topics.reduce((sum, t) => sum + t.count, 0);
-  byId("total").textContent = `토픽 ${topics.length}개 · 로그 ${count.toLocaleString()}건`;
+  const all = Array.from(topics.values());
+  const count = all.reduce((sum, t) => sum + t.count, 0);
+  byId("total").textContent = `토픽 ${all.length}개 · 로그 ${count.toLocaleString()}건`;
   const term = query.value.trim().toLowerCase();
-  const visible = topics.filter(t => `${t.summary} #${t.id} ${t.count}`.toLowerCase().includes(term));
+  const visible = all.filter(t => `${t.summary} #${t.id} ${t.count}`.toLowerCase().includes(term));
   if (oldest) visible.reverse();
   const open = new Set(Array.from(document.querySelectorAll("details[open]"), item => item.dataset.id));
   const focus = document.activeElement.closest("details")?.dataset.id;
@@ -325,15 +326,15 @@ function render() {
 
 async function refresh() {
   try {
-    const response = await fetch("/api/topics", {signal: AbortSignal.timeout(6500)});
-    if (!response.ok) throw new Error();
-    const data = await response.json();
-    monitor(data);
+    const data = await requestJSON("/api/topics");
+    const queued = data.topics.filter(topic => topic.pending);
+    monitor(data, queued);
     const content = JSON.stringify([data.topics, data.compactions]);
     if (content !== lastContent) {
-      topics = data.topics;
-      compactions = data.compactions;
-      renderQueue();
+      topics.clear();
+      for (const topic of data.topics) topics.set(topic.id, {...topic, history: []});
+      for (const entry of data.compactions) topics.get(entry.topic_id)?.history.push(entry);
+      renderQueue(queued);
       render();
       lastContent = content;
     }
