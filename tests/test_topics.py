@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -20,6 +21,116 @@ class TopicTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.client = Ollama("http://localhost", "chat", "embed")
         self.store = Topics(Path(directory.name) / "journal.db", "embed")
+
+    def test_incremental_ollama_requests(self) -> None:
+        model = "hf.co/LiquidAI/LFM2.5-Embedding-350M-GGUF:Q8_0"
+        client = Ollama(
+            "http://localhost",
+            "chat",
+            model,
+            generation_options={"top_k": 50, "temperature": 0.3},
+        )
+        store = Topics(self.store.path.with_name("requests.db"), model)
+        with store.connect() as db:
+            db.execute(
+                """INSERT INTO topics(vector_sum,count,updated,summary)
+                   VALUES('[1,0]',1,1,'<think>hidden</think> offline')"""
+            )
+        with patch.object(
+            Ollama,
+            "_request",
+            side_effect=[
+                {"embeddings": [[1, 0]]},
+                {"message": {"content": '{"summary":"ready"}'}},
+            ],
+        ) as request:
+            store.process_entries(
+                client, [Entry("a", 1234567, "boot", "wifi", "online")], 0.5
+            )
+
+        embed, chat = request.call_args_list
+        self.assertEqual(
+            embed.args,
+            (
+                "/api/embed",
+                {"model": model, "input": "document: wifi: online", "truncate": False},
+            ),
+        )
+        path, body = chat.args
+        self.assertEqual(path, "/api/chat")
+        self.assertFalse(body["stream"])
+        self.assertFalse(body["think"])
+        self.assertEqual(
+            body["options"],
+            {
+                "seed": 0,
+                "top_k": 50,
+                "temperature": 0,
+                "num_ctx": 4096,
+                "num_predict": 1024,
+            },
+        )
+        system, user = body["messages"]
+        self.assertEqual((system["role"], user["role"]), ("system", "user"))
+        # Pin both prompts byte for byte without duplicating their instructions.
+        self.assertEqual(
+            hashlib.sha256(system["content"].encode()).hexdigest(),
+            "63596daac569c28bd25a490e7a93f1088113d6a465631d8fb14364ebd3584a7b",
+        )
+        self.assertEqual(
+            hashlib.sha256(user["content"].encode()).hexdigest(),
+            "00e040e6e702d850b3da82a43ab94131bf8dca99a8515fc4cf0e3b1db268649d",
+        )
+
+    def test_failed_second_topic_rolls_back_the_whole_batch(self) -> None:
+        entries = [
+            Entry("a", 1, "boot", "wifi", "offline"),
+            Entry("b", 2, "boot", "disk", "ready"),
+        ]
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0), (0, 1)]),
+            patch.object(
+                Ollama,
+                "chat",
+                side_effect=[
+                    Reply('{"summary":"offline"}', 1),
+                    OllamaError("unavailable"),
+                ],
+            ),
+            self.assertRaises(OllamaError),
+        ):
+            self.store.process_entries(self.client, entries, 0.5)
+        self.assertIsNone(self.store.cursor())
+        self.assertEqual(self.store.insights(), {"topics": [], "compactions": []})
+        with self.store.connect() as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM entries").fetchone()[0], 0
+            )
+
+    def test_repeated_merges_use_the_first_match_and_updated_centroid(self) -> None:
+        with self.store.connect() as db:
+            db.executemany(
+                """INSERT INTO topics(vector_sum,count,updated,summary,summarized)
+                   VALUES(?,1,?,?,?)""",
+                [
+                    ("[1,0]", 3, "first", 1),
+                    ("[0.8,0.6]", 2, "second", 2),
+                    ("[0.6,0.8]", 1, "third", 3),
+                    ("[0,1]", 4, "fourth", 4),
+                ],
+            )
+        self.assertEqual(self.store.merge_similar_topics(0.79), 2)
+        with self.store.connect() as db:
+            rows = db.execute(
+                "SELECT id,count,updated,summary,summarized FROM topics ORDER BY id"
+            )
+            self.assertEqual(
+                [tuple(row) for row in rows],
+                [
+                    (1, 3, 3, "first second third", 3),
+                    (4, 1, 4, "fourth", 4),
+                ],
+            )
 
     def test_replay_and_batch_order(self) -> None:
         entries = [
