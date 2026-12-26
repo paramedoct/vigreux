@@ -102,3 +102,10 @@ def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
 def pending_count(cursor: str | None) -> int:
     """Count non-ignored journal entries after a cursor."""
     return sum(1 for _ in _journal_entries(cursor, "count"))
+
+
+def read_batch(cursor: str | None) -> tuple[list[Entry], int]:
+    """Keep only the next batch while counting the full pending journal."""
+    entries = _journal_entries(cursor, "read")
+    batch = list(islice(entries, BATCH_SIZE))
+    return batch, len(batch) + sum(1 for _ in entries)

@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from threading import Event
 from time import monotonic, time
 
-from memory.journal import BATCH_SIZE, pending_count, read
+from memory.journal import read_batch
 from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
@@ -78,13 +78,7 @@ class Monitor:
     def process(self) -> None:
         while not self.stop.is_set():
             try:
-                cursor = self.store.cursor()
-                entries = read(cursor)
-                self.backlog_entries = (
-                    pending_count(cursor)
-                    if len(entries) == BATCH_SIZE
-                    else len(entries)
-                )
+                entries, self.backlog_entries = read_batch(self.store.cursor())
                 if not entries:
                     self.store.mark_checked()
                     self.stop.wait(2)

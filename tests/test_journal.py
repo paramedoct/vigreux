@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from memory.journal import pending_count, read
+from memory.journal import BATCH_SIZE, pending_count, read, read_batch
 
 
 def journal_line(cursor: str, source: str = "kernel") -> bytes:
@@ -20,7 +20,8 @@ def journal_line(cursor: str, source: str = "kernel") -> bytes:
 class JournalTest(unittest.TestCase):
     def setUp(self) -> None:
         popen = patch("memory.journal.subprocess.Popen")
-        self.process = popen.start().return_value.__enter__.return_value
+        self.popen = popen.start()
+        self.process = self.popen.return_value.__enter__.return_value
         self.addCleanup(popen.stop)
         self.process.wait.return_value = 0
 
@@ -36,6 +37,21 @@ class JournalTest(unittest.TestCase):
             self.assertEqual([item.cursor for item in read("start")], ["next", "last"])
             self.assertEqual(pending_count("start"), 2)
             warning.assert_not_called()
+        self.process.kill.assert_not_called()
+
+    def test_batch_and_backlog_use_one_journal_stream(self) -> None:
+        self.process.stdout = [
+            journal_line("start"),
+            *(journal_line(str(i)) for i in range(BATCH_SIZE)),
+            journal_line("ignored", "ollama"),
+            journal_line("later"),
+        ]
+        entries, pending = read_batch("start")
+        self.assertEqual(
+            [item.cursor for item in entries], [str(i) for i in range(BATCH_SIZE)]
+        )
+        self.assertEqual(pending, BATCH_SIZE + 1)
+        self.popen.assert_called_once()
         self.process.kill.assert_not_called()
 
     def test_missing_cursor_keeps_first_entry_and_warns_only_on_read(self) -> None:
