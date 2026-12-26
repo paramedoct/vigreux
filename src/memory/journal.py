@@ -7,10 +7,24 @@ import re
 import subprocess
 from collections.abc import Generator
 from contextlib import closing
+from dataclasses import dataclass
 from itertools import islice
 from typing import Literal
 
-from memory.topics import BATCH_SIZE, IGNORED_SOURCES, Entry
+
+@dataclass(frozen=True)
+class Entry:
+    cursor: str
+    timestamp: int
+    boot: str
+    source: str
+    message: str
+
+
+# Keep journal batches below the model context budget while avoiding excessive
+# one-topic compaction calls for a large backlog.
+BATCH_SIZE = 128
+IGNORED_SOURCES = frozenset({"ollama"})
 
 
 def redact(message: str) -> str:

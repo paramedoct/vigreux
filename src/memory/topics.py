@@ -8,29 +8,16 @@ import sqlite3
 import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 from time import monotonic, time
 
 from memory.compaction import compact_journal, sanitize_journal_summary
+from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
 from ollama_client import Ollama, OllamaError
 
-
-@dataclass(frozen=True)
-class Entry:
-    cursor: str
-    timestamp: int
-    boot: str
-    source: str
-    message: str
-
-
-# Keep journal batches below the model context budget while avoiding excessive
-# one-topic compaction calls for a large backlog.
-BATCH_SIZE = 128
-IGNORED_SOURCES = frozenset({"ollama"})
+__all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
 
 
 def _document_input(model: str, text: str) -> str:

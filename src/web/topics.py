@@ -13,8 +13,8 @@ from threading import Event, Thread
 from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 
-from memory.journal import pending_count, read
-from memory.topics import BATCH_SIZE, Topics
+from memory.journal import BATCH_SIZE, pending_count, read
+from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer
