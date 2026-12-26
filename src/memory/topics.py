@@ -19,6 +19,9 @@ from ollama_client import Ollama, OllamaError
 __all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
 
 
+_Insights = dict[str, list[dict[str, object]]]
+
+
 def _document_input(model: str, text: str) -> str:
     if model.split(":", 1)[0] == "embeddinggemma":
         return f"title: none | text: {text}"
@@ -445,13 +448,17 @@ class Topics:
             "before": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
-    def insights(
-        self, *, compaction_limit: int = 12
-    ) -> dict[str, list[dict[str, object]]]:
-        """Return topic metadata, recent compactions, and centroid neighbors."""
+    def insights(self, *, compaction_limit: int = 12) -> _Insights:
+        insights, _ = self.snapshot(compaction_limit=compaction_limit)
+        return insights
+
+    def snapshot(self, *, compaction_limit: int = 12) -> tuple[_Insights, int | None]:
+        """Read topics, compactions and collector progress at one point in time."""
         if compaction_limit < 1:
             raise ValueError("compaction_limit must be positive")
         with self.connect() as db:
+            db.execute("BEGIN")
+            checked = db.execute("SELECT checked FROM progress").fetchone()[0]
             rows = db.execute(
                 """SELECT t.id,t.summary,t.count,t.updated,t.vector_sum,
                           (SELECT count(*) FROM entries e
@@ -485,10 +492,11 @@ class Topics:
             }
             for row in rows
         ]
-        return {
+        insights = {
             "topics": topics,
             "compactions": [
                 {**dict(row), "summary": sanitize_journal_summary(row["summary"])}
                 for row in compacted
             ],
         }
+        return insights, checked

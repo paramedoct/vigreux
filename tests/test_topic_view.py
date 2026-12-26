@@ -13,6 +13,37 @@ from web.topics import Monitor, TopicServer
 
 
 class TopicViewTest(unittest.TestCase):
+    def test_saved_minimum_takes_precedence_after_legacy_import(self) -> None:
+        client = Ollama("http://localhost", "chat", "embed")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "journal.db"
+            legacy = path.with_name("memory.sqlite3.recall.json")
+            legacy.write_text('{"min_score": 0.4}')
+            monitor = Monitor(path, client, 0.5)
+            self.assertEqual(monitor.minimum, 0.4)
+            self.assertEqual(json.loads(monitor.settings.read_text()), {"min_score": 0.4})
+            monitor.set_minimum({"min_score": 0.7})
+            with self.assertRaises(ValueError):
+                monitor.set_minimum({"min_score": True})
+            self.assertEqual(Monitor(path, client, 0.5).minimum, 0.7)
+
+    def test_snapshot_reads_collection_progress_with_the_topics(self) -> None:
+        client = Ollama("http://localhost", "chat", "embed")
+        with tempfile.TemporaryDirectory() as directory:
+            monitor = Monitor(Path(directory) / "journal.db", client, 0.5)
+            self.assertEqual(monitor.snapshot()["error"], "")
+            with monitor.store.connect() as db:
+                db.execute("UPDATE progress SET checked=1")
+            with patch.object(
+                monitor.store, "connect", wraps=monitor.store.connect
+            ) as connect:
+                snapshot = monitor.snapshot()
+                connect.assert_called_once_with()
+            self.assertEqual(snapshot["error"], "Collector delayed")
+            self.assertNotIn("checked", snapshot)
+            monitor.store.mark_checked()
+            self.assertEqual(monitor.snapshot()["error"], "")
+
     def test_entries_are_paged_by_topic_and_original_compaction_after_merge(self) -> None:
         client = Ollama("http://localhost", "chat", "embed", 1)
         with tempfile.TemporaryDirectory() as directory:
