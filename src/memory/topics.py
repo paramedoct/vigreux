@@ -8,12 +8,12 @@ import sqlite3
 import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
-from time import monotonic, time
+from time import time
 
-from memory.compaction import compact_journal, sanitize_journal_summary
+from memory.batch import CompactionBatch
+from memory.compaction import sanitize_journal_summary
 from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
 from ollama_client import Ollama, OllamaError
 
@@ -39,14 +39,6 @@ def _embed_entries(
     if len(vectors) != len(texts):
         raise OllamaError("Missing journal embeddings")
     return vectors
-
-
-def _observation(timestamp: int, source: str, message: str) -> dict[str, str]:
-    return {
-        "time": datetime.fromtimestamp(timestamp / 1e6, timezone.utc).isoformat(),
-        "source": source,
-        "message": message,
-    }
 
 
 def _vector_sums(rows: Iterable[sqlite3.Row]) -> dict[int, list[float]]:
@@ -198,25 +190,6 @@ class Topics:
         return count
 
     @staticmethod
-    def _record_compaction(
-        db: sqlite3.Connection,
-        topic_id: int,
-        entry_ids: list[int],
-        summary: str,
-        duration_ms: float,
-    ) -> None:
-        compaction_id = db.execute(
-            """INSERT INTO compactions(topic_id,at,duration_ms,input_count,summary)
-               VALUES(?,?,?,?,?)""",
-            (topic_id, int(time()), duration_ms, len(entry_ids), summary),
-        ).lastrowid
-        db.execute(
-            """UPDATE entries SET compaction_id=?
-               WHERE topic=? AND id BETWEEN ? AND ?""",
-            (compaction_id, topic_id, entry_ids[0], entry_ids[-1]),
-        )
-
-    @staticmethod
     def _merge_summary(left: str, right: str) -> str:
         parts = [
             value
@@ -321,8 +294,7 @@ class Topics:
             ).fetchall()
             sums = _vector_sums(topics)
             summaries = {row["id"]: row["summary"] for row in topics}
-            observations: dict[int, list[dict[str, str]]] = {}
-            entry_ids: dict[int, list[int]] = {}
+            batches: dict[int, CompactionBatch] = {}
             for item, vector in zip(entries, vectors, strict=True):
                 topic_id, score = _assign_topic(
                     db, sums, vector, item.timestamp, threshold
@@ -342,27 +314,24 @@ class Topics:
                     ),
                 ).lastrowid
                 assert entry_id is not None
-                entry_ids.setdefault(topic_id, []).append(entry_id)
-                observations.setdefault(topic_id, []).append(
-                    _observation(item.timestamp, item.source, item.message)
+                if topic_id not in batches:
+                    batches[topic_id] = CompactionBatch(
+                        topic_id, summaries.get(topic_id, "")
+                    )
+                batches[topic_id].append(
+                    entry_id, item.timestamp, item.source, item.message
                 )
-            for topic_id, items in observations.items():
+
+            for batch in batches.values():
                 if on_compacting is not None:
-                    on_compacting(topic_id)
-                started = monotonic()
-                summary = compact_journal(client, summaries.get(topic_id, ""), items)
+                    on_compacting(batch.topic_id)
+                summary, duration_ms = batch.compact(client)
                 db.execute(
                     """UPDATE topics SET summary=?,summarized=?,updated=max(updated,?)
                        WHERE id=?""",
-                    (summary, entry_ids[topic_id][-1], entries[-1].timestamp, topic_id),
+                    (summary, batch.last_id, entries[-1].timestamp, batch.topic_id),
                 )
-                self._record_compaction(
-                    db,
-                    topic_id,
-                    entry_ids[topic_id],
-                    summary,
-                    round((monotonic() - started) * 1000, 1),
-                )
+                batch.record(db, summary, duration_ms)
             self._merge_similar_topics(db, threshold)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
@@ -461,37 +430,27 @@ class Topics:
             ).fetchone()
             if topic is None:
                 return False
-            observations = []
-            entry_ids = []
+            batch = CompactionBatch(topic["id"], topic["summary"])
             size = 0
             for row in db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic=? AND id>? ORDER BY id LIMIT 32""",
                 (topic["id"], topic["summarized"]),
             ):
-                observation = _observation(
-                    row["timestamp"], row["source"], row["message"]
+                observation = batch.append(
+                    row["id"], row["timestamp"], row["source"], row["message"]
                 )
-                observations.append(observation)
-                entry_ids.append(row["id"])
                 size += len(str(observation).encode())
                 if size >= 3000:
                     break
-        started = monotonic()
-        summary = compact_journal(client, topic["summary"], observations)
-        duration_ms = round((monotonic() - started) * 1000, 1)
+        summary, duration_ms = batch.compact(client)
         with self.connect() as db:
             db.execute(
                 """UPDATE topics SET summary=?,summarized=?
                    WHERE id=? AND summarized=?""",
-                (
-                    summary,
-                    entry_ids[-1],
-                    topic["id"],
-                    topic["summarized"],
-                ),
+                (summary, batch.last_id, batch.topic_id, topic["summarized"]),
             )
-            self._record_compaction(db, topic["id"], entry_ids, summary, duration_ms)
+            batch.record(db, summary, duration_ms)
         return True
 
     def entries_page(
