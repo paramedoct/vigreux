@@ -140,11 +140,12 @@ class TopicViewTest(unittest.TestCase):
                 for i in range(51)
             ]
             disk = Entry("disk", 200_000_000_000, "boot", "disk", "disk full")
+            disk_summary = "Low space. " + "Disk usage remains above the threshold. " * 10 + "Still full."
             with (
                 patch.object(Ollama, "embed_many", side_effect=[[(1, 0)] * 51, [(0, 1)]]),
                 patch.object(Ollama, "chat", side_effect=[
                     Reply('{"summary":"Offline"}', 1),
-                    Reply('{"summary":"Low space"}', 1),
+                    Reply(json.dumps({"summary": disk_summary}), 1),
                 ]),
             ):
                 monitor.store.process_entries(client, wifi, 0.5)
@@ -193,11 +194,23 @@ class TopicViewTest(unittest.TestCase):
                     page.click("#monitor")
 
                     rows = page.locator("#feed summary .text")
-                    expect(rows).to_have_text(["Low space", "Offline"])
+                    expect(rows).to_have_text([disk_summary, "Offline"])
+                    extra = page.locator("#feed details").first.locator(".extra")
+                    expect(extra).to_be_hidden()
+                    self.assertTrue(rows.first.evaluate(
+                        "el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth"
+                    ))
+                    height = rows.first.evaluate("el => el.clientHeight")
+                    rows.first.click()
+                    expect(extra).to_be_visible()
+                    expect(extra).to_contain_text("Offline")
+                    self.assertEqual(rows.first.evaluate("el => el.clientHeight"), height)
+                    rows.first.click()
+                    expect(extra).to_be_hidden()
                     expect(page.locator("#feed .group")).to_have_count(2)
                     sort.click()
                     self.assertNotEqual(sort.get_attribute("aria-label"), sort_label)
-                    expect(rows).to_have_text(["Offline", "Low space"])
+                    expect(rows).to_have_text(["Offline", disk_summary])
                     expect(first_day).to_have_text(earliest)
                     expect(next_day).to_have_text(latest)
                     page.click("#search")
@@ -362,7 +375,10 @@ class TopicViewTest(unittest.TestCase):
                         monitor.store.assign(client, monitor.minimum)
                     page.click("#search")
                     query.fill("space")
-                    expect(rows).to_have_text(["Low space"])
+                    expect(rows).to_have_text([disk_summary])
+                    self.assertTrue(rows.first.evaluate(
+                        "el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth"
+                    ))
                     page.click("#monitor")
                     queued = page.locator("#consolidation-queue button")
                     expect(queued).to_contain_text("Offline", timeout=6500)
