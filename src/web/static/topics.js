@@ -156,15 +156,14 @@ function showEntries(path, title) {
   const error = byId("copy-error");
   const records = document.createElement("ol");
   const active = () => journal.open && records.isConnected;
-  content.replaceChildren(status, more, records);
+  content.replaceChildren(status, records);
   copy.classList.remove("copied");
-  more.disabled = false;
+  more.hidden = true;
   error.textContent = "";
   let before, total, feedbackTimer;
   async function load() {
     if (document.activeElement === more) content.focus({preventScroll: true});
-    more.hidden = true;
-    copy.disabled = true;
+    copy.disabled = more.disabled = true;
     status.textContent = "원본을 불러오는 중…";
     try {
       const page = await entryPage(path, before);
@@ -178,16 +177,23 @@ function showEntries(path, title) {
       status.textContent = "";
       if (!records.childElementCount) status.textContent = "보관된 원본이 없습니다.";
       else if (!before && records.childElementCount < total) status.textContent = "보관된 원본만 표시합니다.";
-      more.textContent = "이전 기록 더 보기";
+      more.classList.remove("retry");
+      more.title = "이전 기록 더 보기";
       more.hidden = !before;
       newest?.scrollIntoView({block: "end"});
     } catch {
       if (!active()) return;
       status.textContent = "원본을 불러오지 못했습니다.";
-      more.textContent = "다시 시도";
+      more.classList.add("retry");
+      more.title = "다시 시도";
       more.hidden = false;
+      status.scrollIntoView({block: "start"});
     } finally {
-      if (active()) copy.disabled = !records.childElementCount;
+      if (active()) {
+        more.setAttribute("aria-label", more.title);
+        more.disabled = false;
+        copy.disabled = !records.childElementCount;
+      }
     }
   }
   copy.onclick = async () => {

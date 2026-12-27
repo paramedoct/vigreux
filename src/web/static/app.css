@@ -205,7 +205,7 @@ body:has(dialog[open]) {overflow: hidden}
 #entries-dialog[open] {
   --action: 32px;
   --rail: 16px;
-  --edge: 10px;
+  --actions: 2;
   --inset-x: 20px;
   --top-space: 16px;
   display: flex;
@@ -221,14 +221,15 @@ body:has(dialog[open]) {overflow: hidden}
 #entries-actions {
   position: absolute;
   top: 3px;
-  right: calc(var(--rail) + var(--edge));
+  right: var(--rail);
   display: flex;
   z-index: 1;
 }
 #entries-actions button {width: var(--action); min-width: 0; height: 44px; margin: 0; color: #bec9d8}
 #entries-actions button:hover {color: white}
 #entries-actions .close svg {width: 22px; height: 22px}
-#entries-copy svg {width: 20px; height: 20px}
+#entries-more svg, #entries-copy svg {width: 20px; height: 20px}
+#entries-more.retry .hands {display: none}
 #entries-copy:not(.copied) .check, #entries-copy.copied g {display: none}
 #entries-copy.copied {color: #90d6b1; opacity: 1}
 #copy-error:not(:empty) {
@@ -242,12 +243,13 @@ body:has(dialog[open]) {overflow: hidden}
   font-size: 13px;
 }
 #entries-dialog textarea {position: fixed; top: -1000px}
-#entries-status, #entries-more {color: var(--muted); font-size: 13px}
+#entries-status {color: var(--muted); font-size: 13px}
+#entries-dialog:has(#entries-more:not([hidden])) {--actions: 3}
 #entries-content {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-inline: var(--inset-x) calc(2 * var(--action) + var(--edge) + 6px);
+  padding-inline: var(--inset-x) calc(var(--actions) * var(--action) + 6px);
   scroll-padding-block: var(--top-space) 16px;
   scrollbar-gutter: stable;
   scrollbar-color: #8593a7 #1c222c;
@@ -281,13 +283,13 @@ body:has(dialog[open]) {overflow: hidden}
   word-break: normal;
 }
 @media (pointer: coarse) {
-  #entries-dialog[open] {--action: 40px; --edge: 3px}
+  #entries-dialog[open] {--action: 40px}
 }
 @media (max-width: 770px) {
   #entries-dialog[open] {--inset-x: 16px}
 }
 @media (max-width: 540px) {
-  #entries-dialog[open] {--action: 40px; --edge: 6px; --top-space: 46px}
+  #entries-dialog[open] {--action: 40px; --top-space: 46px}
   #entries-actions {top: 1px}
   #entries-content {padding-right: var(--inset-x)}
 }

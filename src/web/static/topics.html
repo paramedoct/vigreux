@@ -87,6 +87,12 @@
   </main>
   <dialog id="entries-dialog" aria-label="저널 원본">
     <div id="entries-actions">
+      <button type="button" id="entries-more" aria-controls="entries-content" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.3M3 3v5.3h5.3"/>
+          <path class="hands" d="M12 7v5l3.5 2"/>
+        </svg>
+      </button>
       <button type="button" id="entries-copy" aria-label="로그 전체 복사" title="로그 전체 복사" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <g><rect x="8.5" y="8.5" width="12" height="12"/><path d="M15.5 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8.5a2 2 0 0 0 2 2h.5"/></g>
@@ -98,7 +104,6 @@
     </div>
     <div id="entries-content" tabindex="0" autofocus>
       <p id="entries-status" role="status"></p>
-      <button id="entries-more" hidden>이전 기록 더 보기</button>
     </div>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
