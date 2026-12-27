@@ -9,13 +9,14 @@ from pathlib import Path
 from threading import Event, Lock
 from time import monotonic, time
 
-from memory.journal import read_batch
+from memory.journal import Entry, read_batch
 from memory.settings import Settings, load_settings, save_settings
 from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 
 logger = logging.getLogger(__name__)
+FLUSH_INTERVAL = 30
 
 
 class Monitor:
@@ -29,12 +30,13 @@ class Monitor:
         self.options = load_settings(self.settings, self.defaults)
         self._settings_lock = Lock()
         self._changed = Event()
-        self.store.migrate_legacy(client, self.minimum, self.options.summary_max_chars)
+        self._poll = Event()
         self.store.merge_similar_topics(
             self.options.merge_score, self.options.summary_max_chars
         )
         self._merge_score = self.options.merge_score
         self.error = ""
+        self.collection_error = ""
         self.stop = Event()
         self.backlog_entries = 0
         self.current_batch = 0
@@ -52,6 +54,7 @@ class Monitor:
             options = self.options.updated(payload)
             save_settings(self.settings, asdict(options))
             self.options = options
+            self._poll.set()
             self._changed.set()
             return options
 
@@ -60,70 +63,113 @@ class Monitor:
 
     def shutdown(self) -> None:
         self.stop.set()
+        self._poll.set()
         self._changed.set()
 
-    def _wait_for_poll(self, options: Settings) -> None:
-        next_poll = monotonic() + options.poll_interval
-        while not self.stop.is_set() and not self._changed.is_set():
-            try:
-                deadline = self.store.compact_due(
-                    self.client, options, self._set_current_topic
-                )
-            finally:
-                self.current_topic_id = None
-            self.error = ""
-            remaining = next_poll - monotonic()
-            if remaining <= 0:
-                return
-            if deadline is not None:
-                remaining = min(remaining, max(0.0, deadline - time()))
-            self._changed.wait(remaining)
+    def collect(self) -> None:
+        """Buffer journal records independently of model availability."""
+        with self.store.session():
+            self._collect()
+
+    def _collect(self) -> None:
+        cursor = self.store.cursor()
+        buffer: list[Entry] = []
+        received = deadline = next_poll = 0.0
+
+        def flush() -> None:
+            if buffer:
+                self.store.enqueue(buffer, received)
+                self.backlog_entries -= len(buffer)
+                buffer.clear()
+                self._changed.set()
+
+        try:
+            while not self.stop.is_set():
+                if self._poll.is_set():
+                    self._poll.clear()
+                    next_poll = 0.0
+                if self.stop.is_set():
+                    break
+                options = self.options
+                try:
+                    now = monotonic()
+                    if buffer and (
+                        now >= deadline or len(buffer) >= options.batch_size
+                    ):
+                        flush()
+                    if now >= next_poll:
+                        entries, remaining = read_batch(
+                            cursor,
+                            options.batch_size - len(buffer),
+                            options.message_max_chars,
+                        )
+                        self.backlog_entries = len(buffer) + remaining
+                        self.store.mark_checked()
+                        if entries:
+                            if not buffer:
+                                received = time()
+                                deadline = monotonic() + FLUSH_INTERVAL
+                            buffer.extend(entries)
+                            cursor = entries[-1].cursor
+                        next_poll = monotonic() + options.poll_interval
+                        if len(buffer) >= options.batch_size:
+                            flush()
+                        if remaining > len(entries):
+                            next_poll = 0.0
+                            continue
+                    self.collection_error = ""
+                    wake = min(deadline, next_poll) if buffer else next_poll
+                    self._poll.wait(max(0.0, wake - monotonic()))
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    self.collection_error = type(error).__name__
+                    logger.warning(
+                        "Journal collection paused: %s", self.collection_error
+                    )
+                    self._poll.wait(1)
+        finally:
+            flush()
 
     def process(self) -> None:
-        while not self.stop.is_set():
-            try:
+        """Resume queued work on startup and whenever the collector commits."""
+        with self.store.session():
+            while not self.stop.is_set():
                 self._changed.clear()
+                if self.stop.is_set():
+                    break
                 options = self.options
-                if self._merge_score != options.merge_score:
-                    self.store.merge_similar_topics(
-                        options.merge_score, options.summary_max_chars
-                    )
-                    self._merge_score = options.merge_score
-                entries, self.backlog_entries = read_batch(
-                    self.store.cursor(), options.batch_size, options.message_max_chars
-                )
-                if not entries:
-                    self.store.mark_checked()
-                    self._wait_for_poll(options)
-                    continue
-                self.current_batch = len(entries)
                 try:
-                    self.store.process_entries(
-                        self.client,
-                        entries,
-                        options.min_score,
-                        merge_score=options.merge_score,
-                        summary_max_chars=options.summary_max_chars,
-                        compaction_min_entries=options.compaction_min_entries,
-                        compaction_max_delay=options.compaction_max_delay,
-                        on_compacting=self._set_current_topic,
+                    if self._merge_score != options.merge_score:
+                        self.store.merge_similar_topics(
+                            options.merge_score, options.summary_max_chars
+                        )
+                        self._merge_score = options.merge_score
+                    self.current_batch = min(options.batch_size, self.store.queued())
+                    if self.current_batch:
+                        self.store.assign(self.client, options.min_score, options)
+                    deadline = self.store.compact_due(
+                        self.client, options, self._set_current_topic
                     )
+                    self.error = ""
+                    self.current_topic_id = None
+                    if self.current_batch:
+                        continue
+                    delay = None if deadline is None else max(0.0, deadline - time())
+                    self._changed.wait(delay)
+                except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
+                    self.error = type(error).__name__
+                    logger.warning("Topic processing paused: %s", self.error)
+                    self.stop.wait(15)
                 finally:
                     self.current_batch = 0
                     self.current_topic_id = None
-                self.error = ""
-                self.backlog_entries = max(0, self.backlog_entries - len(entries))
-            except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
-                self.error = type(error).__name__
-                logger.warning("Topic processing paused: %s", self.error)
-                self.stop.wait(15)
 
     def snapshot(self) -> dict[str, object]:
-        insights, checked = self.store.snapshot()
+        insights, checked, queued = self.store.snapshot()
         options = self.options
         return {
             **insights,
-            "error": self.error
+            "error": self.collection_error
+            or self.error
             or (
                 "Collector delayed"
                 if checked and time() - checked > max(120, options.poll_interval + 30)
@@ -138,6 +184,6 @@ class Monitor:
             "processing": {
                 "batch_entries": self.current_batch,
                 "topic_id": self.current_topic_id,
-                "consolidation_remaining": self.backlog_entries,
+                "consolidation_remaining": self.backlog_entries + queued,
             },
         }

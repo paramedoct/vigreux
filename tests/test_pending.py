@@ -110,9 +110,7 @@ class PendingTests(unittest.TestCase):
 
         with (
             patch("web.monitor.time", self.clock),
-            patch("web.monitor.read_batch", return_value=([], 0)) as read,
             patch.object(monitor._changed, "wait", side_effect=wake),
         ):
             monitor.process()
-        read.assert_called_once_with("a", 7, 25)
         self.chat.assert_called_once()

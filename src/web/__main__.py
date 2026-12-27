@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sqlite3
 import sys
 
@@ -34,4 +35,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     raise SystemExit(main())

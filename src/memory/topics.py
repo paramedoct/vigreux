@@ -8,6 +8,7 @@ import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from threading import local
 from time import time
 
 from memory.batch import CompactionBatch
@@ -82,6 +83,8 @@ class Topics:
     def __init__(self, path: Path, model: str) -> None:
         self.path = path
         self.model = model
+        self._checked: int | None = None
+        self._worker = local()
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -137,14 +140,28 @@ class Topics:
                 raise ValueError("Journal vectors require the original embedding model")
 
     @contextmanager
+    def session(self) -> Iterator[None]:
+        """Reuse one connection for the life of a background worker."""
+        with self.connect() as db:
+            self._worker.connection = db
+            try:
+                yield
+            finally:
+                del self._worker.connection
+
+    @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path)
+        connection: sqlite3.Connection | None = getattr(
+            self._worker, "connection", None
+        )
+        db = connection if connection is not None else sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         try:
             with db:
                 yield db
         finally:
-            db.close()
+            if connection is None:
+                db.close()
 
     def cursor(self) -> str | None:
         with self.connect() as db:
@@ -152,8 +169,15 @@ class Topics:
             return cursor
 
     def mark_checked(self) -> None:
+        self._checked = int(time())
+
+    def queued(self) -> int:
         with self.connect() as db:
-            db.execute("UPDATE progress SET checked=?", (int(time()),))
+            return int(
+                db.execute(
+                    "SELECT count(*) FROM entries WHERE topic IS NULL"
+                ).fetchone()[0]
+            )
 
     def migrate_legacy(
         self,
@@ -236,7 +260,7 @@ class Topics:
         if not -1 <= threshold <= 1:
             raise ValueError("Invalid topic merge threshold")
         with self.connect() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             return self._merge_similar_topics(
                 db, _load_centroids(db), threshold, summary_max_chars
             )
@@ -351,7 +375,7 @@ class Topics:
     ) -> float | None:
         pending = db.execute(
             """SELECT topic, count(*) AS total, min(pending_since) AS oldest
-               FROM entries WHERE pending_since IS NOT NULL
+               FROM entries WHERE pending_since IS NOT NULL AND topic IS NOT NULL
                GROUP BY topic ORDER BY min(id)"""
         ).fetchall()
         deadline = None
@@ -390,6 +414,9 @@ class Topics:
     def _finish_batch(
         db: sqlite3.Connection, client: Ollama, batch: CompactionBatch, max_chars: int
     ) -> str:
+        # The queue worker must release the writer lock before the next model
+        # call. Direct processing already owns an explicit batch transaction.
+        standalone = not db.in_transaction
         summary, duration_ms = batch.compact(client, max_chars)
         db.execute(
             """UPDATE topics SET summary=?,summarized=max(summarized,?)
@@ -397,16 +424,21 @@ class Topics:
             (summary, batch.last_id, batch.topic_id),
         )
         batch.record(db, summary, duration_ms)
+        if standalone:
+            db.commit()
         return summary
 
-    def enqueue(self, entries: Sequence[Entry]) -> None:
+    def enqueue(self, entries: Sequence[Entry], received: float | None = None) -> None:
         if not entries:
             return
         with self.connect() as db:
             db.executemany(
-                """INSERT INTO entries(cursor,timestamp,boot,source,message)
-                   VALUES(?,?,?,?,?) ON CONFLICT(cursor) DO NOTHING""",
-                [(e.cursor, e.timestamp, e.boot, e.source, e.message) for e in entries],
+                """INSERT INTO entries(cursor,timestamp,boot,source,message,pending_since)
+                   VALUES(?,?,?,?,?,?) ON CONFLICT(cursor) DO NOTHING""",
+                [
+                    (e.cursor, e.timestamp, e.boot, e.source, e.message, received)
+                    for e in entries
+                ],
             )
             db.execute("UPDATE progress SET cursor=?", (entries[-1].cursor,))
 
@@ -440,13 +472,15 @@ class Topics:
                         (cleaned, row["id"]),
                     )
 
-    def assign(self, client: Ollama, threshold: float) -> int:
+    def assign(
+        self, client: Ollama, threshold: float, settings: Settings | None = None
+    ) -> int:
         self._validate_assignment(client, threshold)
         with self.connect() as db:
             rows = db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic IS NULL ORDER BY id LIMIT ?""",
-                (BATCH_SIZE,),
+                (settings.batch_size if settings else BATCH_SIZE,),
             ).fetchall()
             if not rows:
                 return 0
@@ -467,14 +501,19 @@ class Topics:
                     db, centroids, vector, row["timestamp"], threshold
                 )
                 db.execute(
-                    "UPDATE entries SET topic=?,score=?,threshold=?,vector=?,pending_since=0 WHERE id=?",
+                    "UPDATE entries SET topic=?,score=?,threshold=?,vector=?,pending_since=coalesce(pending_since,?) WHERE id=?",
                     (
                         topic_id,
                         score,
                         threshold,
-                        struct.pack(f"<{len(vector)}f", *vector),
+                        None if settings else struct.pack(f"<{len(vector)}f", *vector),
+                        time() if settings else 0,
                         row["id"],
                     ),
+                )
+            if settings:
+                self._merge_similar_topics(
+                    db, centroids, settings.merge_score, settings.summary_max_chars
                 )
             return len(rows)
 
@@ -550,16 +589,23 @@ class Topics:
         }
 
     def insights(self, *, compaction_limit: int = 12) -> _Insights:
-        insights, _ = self.snapshot(compaction_limit=compaction_limit)
+        insights, _, _ = self.snapshot(compaction_limit=compaction_limit)
         return insights
 
-    def snapshot(self, *, compaction_limit: int = 12) -> tuple[_Insights, int | None]:
+    def snapshot(
+        self, *, compaction_limit: int = 12
+    ) -> tuple[_Insights, int | None, int]:
         """Read topics, compactions and collector progress at one point in time."""
         if compaction_limit < 1:
             raise ValueError("compaction_limit must be positive")
         with self.connect() as db:
             db.execute("BEGIN")
-            checked = db.execute("SELECT checked FROM progress").fetchone()[0]
+            queued = db.execute(
+                "SELECT count(*) FROM entries WHERE topic IS NULL"
+            ).fetchone()[0]
+            checked = self._checked
+            if checked is None:
+                checked = db.execute("SELECT checked FROM progress").fetchone()[0]
             rows = db.execute(
                 """SELECT t.id,t.summary,t.count,t.updated,t.vector_sum,
                           (SELECT count(*) FROM entries e
@@ -600,4 +646,4 @@ class Topics:
                 for row in compacted
             ],
         }
-        return insights, checked
+        return insights, checked, queued

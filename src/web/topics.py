@@ -100,9 +100,13 @@ def serve_topics(
     monitor = Monitor(path, client, minimum)
     with TopicServer(IPv4Address(host), port, monitor) as server:
         worker = Thread(target=monitor.process, daemon=True, name="journal-topics")
+        collector = Thread(target=monitor.collect, name="journal-collector")
         worker.start()
         try:
+            collector.start()
             server.serve_forever()
         finally:
             monitor.shutdown()
+            if collector.ident is not None:
+                collector.join()
             worker.join(timeout=2)
