@@ -1,5 +1,5 @@
 [Unit]
-Description=VIGREUX web service
+Description=vigreux service
 Wants=ollama.service
 After=ollama.service
 
