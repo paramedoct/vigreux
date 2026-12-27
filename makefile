@@ -43,3 +43,13 @@ clean:
 	rm -f -- "$(unit_path)" "$(command_path)"
 	rm -rf -- "$(app_dir)"
 	systemctl daemon-reload
+
+# Opt in separately because this changes logging for the entire host.
+.PHONY: volatile-journal
+volatile-journal:
+	@if [ "$$(id -u)" -ne 0 ]; then
+		exec sudo -- make --no-print-directory -C "$(ROOT_DIR)" volatile-journal
+	fi
+	install -D -m 0644 -- "$(ROOT_DIR)/systemd/90-vigreux-volatile.conf" \
+		/etc/systemd/journald.conf.d/90-vigreux-volatile.conf
+	systemctl restart systemd-journald.service
