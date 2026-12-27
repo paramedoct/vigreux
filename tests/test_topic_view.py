@@ -13,6 +13,39 @@ from web.topics import Monitor, TopicServer
 
 
 class TopicViewTest(unittest.TestCase):
+    def test_default_http_port_and_no_chat_proxy(self) -> None:
+        client = Ollama("http://localhost", "chat", "embed")
+        with tempfile.TemporaryDirectory() as directory:
+            monitor = Monitor(Path(directory) / "journal.db", client, 0.5)
+            with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
+                # Exercise default-port headers without binding a privileged port.
+                port = server.server_port
+                server.server_port = 80
+                for host, origin, status in (
+                    ("127.0.0.1", "http://127.0.0.1", 404),
+                    ("localhost:80", "http://localhost", 404),
+                    ("localhost", "http://localhost:80", 404),
+                    ("localhost:81", "http://localhost:81", 403),
+                    ("localhost", "http://localhost:81", 403),
+                    ("localhost", "http://example.org", 403),
+                    ("example.org", "http://example.org", 403),
+                ):
+                    with self.subTest(host=host, origin=origin):
+                        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+                        try:
+                            connection.request(
+                                "POST",
+                                "/api/chat",
+                                body="{}",
+                                headers={"Host": host, "Origin": origin},
+                            )
+                            server.handle_request()
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, status)
+                            response.read()
+                        finally:
+                            connection.close()
+
     def test_saved_minimum_takes_precedence_after_legacy_import(self) -> None:
         client = Ollama("http://localhost", "chat", "embed")
         with tempfile.TemporaryDirectory() as directory:

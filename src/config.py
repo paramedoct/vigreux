@@ -1,7 +1,7 @@
 from pathlib import Path
 
 WEB_HOST = "0.0.0.0"
-WEB_PORT = 8765
+WEB_PORT = 80
 JOURNAL_DB = Path("/var/lib/vigreux/journal.sqlite3")
 
 OLLAMA_URL = "http://127.0.0.1:11434"

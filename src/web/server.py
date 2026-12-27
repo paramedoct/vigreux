@@ -32,8 +32,13 @@ class BaseHandler(BaseHTTPRequestHandler):
 
     def _allowed(self) -> bool:
         host = self.headers.get("Host", "")
-        address, _, port = host.rpartition(":")
+        address, separator, port = host.partition(":")
+        if not separator:
+            port = "80"
         origin = self.headers.get("Origin")
+        allowed_origins = {f"http://{address}:{port}"}
+        if port == "80":
+            allowed_origins.add(f"http://{address}")
         try:
             if address == "localhost":
                 valid_host = (
@@ -51,7 +56,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         if (
             not valid_host
             or port != str(self.server.server_port)
-            or (origin is not None and origin != f"http://{host}")
+            or (origin is not None and origin not in allowed_origins)
         ):
             self._json(403, {"error": "Use the inspector's IP address and port."})
             return False

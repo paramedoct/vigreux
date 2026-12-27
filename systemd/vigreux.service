@@ -5,6 +5,8 @@ After=ollama.service
 
 [Service]
 DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 UMask=0077
 # Read PMIC temperature through the Raspberry Pi firmware mailbox.
 SupplementaryGroups=video systemd-journal
