@@ -2,44 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, Lock
 from time import monotonic, time
 
 from memory.journal import read_batch
+from memory.settings import Settings, load_settings, save_settings
 from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
 from web.metrics import host_metrics
 
 logger = logging.getLogger(__name__)
-
-
-def minimum_score(payload: object) -> float:
-    score = payload.get("min_score") if isinstance(payload, dict) else None
-    if (
-        isinstance(score, bool)
-        or not isinstance(score, (int, float))
-        or not -1 <= score <= 1
-    ):
-        raise ValueError("Invalid minimum similarity")
-    return float(score)
-
-
-def save_minimum(path: Path, score: float) -> None:
-    with NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as file:
-        temporary = Path(file.name)
-        try:
-            json.dump({"min_score": score}, file)
-            file.flush()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 class Monitor:
@@ -49,46 +25,61 @@ class Monitor:
         self.store.sanitize_summaries()
         self.client = client
         self.settings = path.with_suffix(".settings.json")
-        legacy = path.with_name("memory.sqlite3.recall.json")
-        for settings in (self.settings, legacy):
-            if settings.exists():
-                minimum = minimum_score(json.loads(settings.read_text()))
-                if settings == legacy:
-                    save_minimum(self.settings, minimum)
-                break
-        self.minimum = minimum
+        self.defaults = Settings(min_score=minimum)
+        self.options = load_settings(self.settings, self.defaults)
+        self._settings_lock = Lock()
+        self._changed = Event()
         self.store.migrate_legacy(client, self.minimum)
-        self.store.merge_similar_topics(self.minimum)
+        self.store.merge_similar_topics(self.options.merge_score)
+        self._merge_score = self.options.merge_score
         self.error = ""
         self.stop = Event()
         self.backlog_entries = 0
         self.current_batch = 0
         self.current_topic_id: int | None = None
 
+    @property
+    def minimum(self) -> float:
+        return self.options.min_score
+
     def set_minimum(self, payload: object) -> float:
-        score = minimum_score(payload)
-        save_minimum(self.settings, score)
-        self.minimum = score
-        self.store.merge_similar_topics(score)
-        return score
+        return self.set_settings(payload).min_score
+
+    def set_settings(self, payload: object) -> Settings:
+        with self._settings_lock:
+            options = self.options.updated(payload)
+            save_settings(self.settings, asdict(options))
+            self.options = options
+            self._changed.set()
+            return options
 
     def _set_current_topic(self, topic_id: int) -> None:
         self.current_topic_id = topic_id
 
+    def shutdown(self) -> None:
+        self.stop.set()
+        self._changed.set()
+
     def process(self) -> None:
         while not self.stop.is_set():
             try:
+                self._changed.clear()
+                options = self.options
+                if self._merge_score != options.merge_score:
+                    self.store.merge_similar_topics(options.merge_score)
+                    self._merge_score = options.merge_score
                 entries, self.backlog_entries = read_batch(self.store.cursor())
                 if not entries:
                     self.store.mark_checked()
-                    self.stop.wait(2)
+                    self._changed.wait(2)
                     continue
                 self.current_batch = len(entries)
                 try:
                     self.store.process_entries(
                         self.client,
                         entries,
-                        self.minimum,
+                        options.min_score,
+                        merge_score=options.merge_score,
                         on_compacting=self._set_current_topic,
                     )
                 finally:
@@ -103,11 +94,14 @@ class Monitor:
 
     def snapshot(self) -> dict[str, object]:
         insights, checked = self.store.snapshot()
+        options = self.options
         return {
             **insights,
             "error": self.error
             or ("Collector delayed" if checked and time() - checked > 120 else ""),
-            "min_score": self.minimum,
+            "min_score": options.min_score,
+            "settings": asdict(options),
+            "defaults": asdict(self.defaults),
             "model": self.client.chat_model,
             "embedding_model": self.client.embedding_model,
             "host_metrics": host_metrics(int(monotonic() // 2)),

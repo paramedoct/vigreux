@@ -5,21 +5,20 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import asdict
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from ollama_client import Ollama
-from web.monitor import Monitor, minimum_score, save_minimum
+from web.monitor import Monitor
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer
 
 __all__ = [
     "Monitor",
     "TopicHandler",
     "TopicServer",
-    "minimum_score",
-    "save_minimum",
     "serve_topics",
 ]
 
@@ -79,19 +78,19 @@ class TopicHandler(BaseHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if (
-                not 0 < length <= 256
+                not 0 < length <= 1024
                 or self.headers.get_content_type() != "application/json"
             ):
                 raise ValueError
-            score = monitor.set_minimum(json.loads(self.rfile.read(length)))
+            settings = monitor.set_settings(json.loads(self.rfile.read(length)))
         except ValueError:
-            self._json(400, {"error": "Invalid minimum similarity"})
+            self._json(400, {"error": "Invalid journal settings"})
         except OSError:
-            self._json(503, {"error": "Unable to save threshold"})
+            self._json(503, {"error": "Unable to save settings"})
         except sqlite3.Error:
             self._json(503, {"error": "Journal temporarily unavailable."})
         else:
-            self._json(200, {"min_score": score})
+            self._json(200, asdict(settings))
 
 
 def serve_topics(
@@ -105,5 +104,5 @@ def serve_topics(
         try:
             server.serve_forever()
         finally:
-            monitor.stop.set()
+            monitor.shutdown()
             worker.join(timeout=2)

@@ -14,5 +14,5 @@ GENERATION_OPTIONS: dict[str, object] = {
     "repeat_last_n": -1,
 }
 
-# The dashboard can override the minimum topic similarity.
+# Default classification threshold before dashboard overrides.
 MIN_SCORE = 0.55

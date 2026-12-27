@@ -239,9 +239,15 @@ class Topics:
         entries: Sequence[Entry],
         threshold: float,
         on_compacting: Callable[[int], None] | None = None,
+        *,
+        merge_score: float | None = None,
     ) -> int:
         """Commit journal inputs, centroid changes and summaries together."""
         self._validate_assignment(client, threshold)
+        if merge_score is None:
+            merge_score = threshold
+        if not -1 <= merge_score <= 1:
+            raise ValueError("Invalid topic merge threshold")
         entries = self._new_entries(entries)
         if not entries:
             return 0
@@ -293,7 +299,7 @@ class Topics:
                     (summary, batch.last_id, entries[-1].timestamp, batch.topic_id),
                 )
                 batch.record(db, summary, duration_ms)
-            self._merge_similar_topics(db, centroids, threshold)
+            self._merge_similar_topics(db, centroids, merge_score)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
