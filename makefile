@@ -10,6 +10,8 @@ venv_dir := $(app_dir)/venv
 service := vigreux.service
 unit_path := /etc/systemd/system/$(service)
 command_path := /usr/local/bin/vigreux
+journal_conf := 90-vigreux-volatile.conf
+journal_path := /etc/systemd/journald.conf.d/$(journal_conf)
 
 .PHONY: all clean
 
@@ -30,6 +32,10 @@ all:
 	install -D -m 0755 -- "$$build_dir/vigreux" "$(command_path)"
 	install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$(unit_path)"
 	systemctl daemon-reload
+	if ! cmp -s -- "$(ROOT_DIR)/systemd/$(journal_conf)" "$(journal_path)"; then
+		install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(journal_conf)" "$(journal_path)"
+		systemctl restart systemd-journald.service
+	fi
 	systemctl enable $(service)
 	systemctl restart $(service)
 
@@ -43,13 +49,3 @@ clean:
 	rm -f -- "$(unit_path)" "$(command_path)"
 	rm -rf -- "$(app_dir)"
 	systemctl daemon-reload
-
-# Opt in separately because this changes logging for the entire host.
-.PHONY: volatile-journal
-volatile-journal:
-	@if [ "$$(id -u)" -ne 0 ]; then
-		exec sudo -- make --no-print-directory -C "$(ROOT_DIR)" volatile-journal
-	fi
-	install -D -m 0644 -- "$(ROOT_DIR)/systemd/90-vigreux-volatile.conf" \
-		/etc/systemd/journald.conf.d/90-vigreux-volatile.conf
-	systemctl restart systemd-journald.service
