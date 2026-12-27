@@ -45,7 +45,7 @@ class CompactionBatch:
             (self.topic_id, int(time()), duration_ms, len(self.observations), summary),
         ).lastrowid
         db.execute(
-            """UPDATE entries SET compaction_id=?
-               WHERE topic=? AND id BETWEEN ? AND ?""",
+            """UPDATE entries SET compaction_id=?,pending_since=NULL
+               WHERE topic=? AND id BETWEEN ? AND ? AND pending_since IS NOT NULL""",
             (compaction_id, self.topic_id, self.first_id, self.last_id),
         )

@@ -108,12 +108,25 @@ class Topics:
                 );
                 CREATE INDEX IF NOT EXISTS topic_entries ON entries(topic, id);
             """)
-            if "compaction_id" not in {
-                row["name"] for row in db.execute("PRAGMA table_info(entries)")
-            }:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(entries)")}
+            if "compaction_id" not in columns:
                 db.execute(
                     "ALTER TABLE entries ADD COLUMN compaction_id INTEGER REFERENCES compactions(id)"
                 )
+            # NULL means complete or unassigned. Zero marks work from the
+            # legacy pipeline, which must finish before normal collection.
+            if "pending_since" not in columns:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ALTER TABLE entries ADD COLUMN pending_since REAL")
+                db.execute(
+                    """UPDATE entries SET pending_since=0 WHERE id IN (
+                       SELECT e.id FROM topics t JOIN entries e
+                       ON e.topic=t.id AND e.id>t.summarized)"""
+                )
+            db.execute(
+                """CREATE INDEX IF NOT EXISTS pending_topic_entries
+                   ON entries(topic, id) WHERE pending_since IS NOT NULL"""
+            )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS compaction_entries ON entries(compaction_id, id)"
             )
@@ -152,8 +165,7 @@ class Topics:
         with self.connect() as db:
             count: int = db.execute(
                 """SELECT (SELECT count(*) FROM entries WHERE topic IS NULL)
-                          + (SELECT count(*) FROM topics t JOIN entries e
-                             ON e.topic=t.id AND e.id>t.summarized)"""
+                          + (SELECT count(*) FROM entries WHERE pending_since=0)"""
             ).fetchone()[0]
         if not count:
             return 0
@@ -224,7 +236,6 @@ class Topics:
         if not -1 <= threshold <= 1:
             raise ValueError("Invalid topic merge threshold")
         with self.connect() as db:
-            # A threshold change with no matches can finish during compaction.
             db.execute("BEGIN")
             return self._merge_similar_topics(
                 db, _load_centroids(db), threshold, summary_max_chars
@@ -258,8 +269,10 @@ class Topics:
         *,
         merge_score: float | None = None,
         summary_max_chars: int = Settings.summary_max_chars,
+        compaction_min_entries: int = 1,
+        compaction_max_delay: int = Settings.compaction_max_delay,
     ) -> int:
-        """Commit journal inputs, centroid changes and summaries together."""
+        """Commit journal inputs, centroid changes and due summaries together."""
         self._validate_assignment(client, threshold)
         if merge_score is None:
             merge_score = threshold
@@ -268,24 +281,21 @@ class Topics:
         entries = self._new_entries(entries)
         if not entries:
             return 0
+        received = time()
         vectors = _embed_entries(
             client, ((item.source, item.message) for item in entries)
         )
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            topics = db.execute(
-                "SELECT id, vector_sum, summary FROM topics ORDER BY id"
-            ).fetchall()
-            centroids = _centroids(topics)
-            summaries = {row["id"]: row["summary"] for row in topics}
-            batches: dict[int, CompactionBatch] = {}
+            centroids = _load_centroids(db)
             for item, vector in zip(entries, vectors, strict=True):
                 topic_id, score = _assign_topic(
                     db, centroids, vector, item.timestamp, threshold
                 )
-                entry_id = db.execute(
-                    """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,score,threshold)
-                       VALUES(?,?,?,?,?,?,?,?)""",
+                db.execute(
+                    """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,
+                                           score,threshold,pending_since)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
                     (
                         item.cursor,
                         item.timestamp,
@@ -295,33 +305,99 @@ class Topics:
                         topic_id,
                         score,
                         threshold,
+                        received,
                     ),
-                ).lastrowid
-                assert entry_id is not None
-                if topic_id not in batches:
-                    batches[topic_id] = CompactionBatch(
-                        topic_id, summaries.get(topic_id, "")
-                    )
-                batches[topic_id].append(
-                    entry_id, item.timestamp, item.source, item.message
                 )
-
-            for batch in batches.values():
-                if on_compacting is not None:
-                    on_compacting(batch.topic_id)
-                summary, duration_ms = batch.compact(client, summary_max_chars)
-                db.execute(
-                    """UPDATE topics SET summary=?,summarized=?,updated=max(updated,?)
-                       WHERE id=?""",
-                    (summary, batch.last_id, entries[-1].timestamp, batch.topic_id),
-                )
-                batch.record(db, summary, duration_ms)
             self._merge_similar_topics(db, centroids, merge_score, summary_max_chars)
+            self._compact_due(
+                db,
+                client,
+                compaction_min_entries,
+                compaction_max_delay,
+                summary_max_chars,
+                on_compacting,
+            )
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
             )
         return len(entries)
+
+    def compact_due(
+        self,
+        client: Ollama,
+        settings: Settings,
+        on_compacting: Callable[[int], None] | None = None,
+    ) -> float | None:
+        """Flush eligible topics during idle periods and return the next deadline."""
+        with self.connect() as db:
+            return self._compact_due(
+                db,
+                client,
+                settings.compaction_min_entries,
+                settings.compaction_max_delay,
+                settings.summary_max_chars,
+                on_compacting,
+            )
+
+    def _compact_due(
+        self,
+        db: sqlite3.Connection,
+        client: Ollama,
+        minimum: int,
+        delay: int,
+        max_chars: int,
+        on_compacting: Callable[[int], None] | None,
+    ) -> float | None:
+        pending = db.execute(
+            """SELECT topic, count(*) AS total, min(pending_since) AS oldest
+               FROM entries WHERE pending_since IS NOT NULL
+               GROUP BY topic ORDER BY min(id)"""
+        ).fetchall()
+        deadline = None
+        for row in pending:
+            due = float(row["oldest"]) + delay
+            if row["total"] < minimum and time() < due:
+                deadline = due if deadline is None else min(deadline, due)
+                continue
+            topic_id = row["topic"]
+            if on_compacting is not None:
+                on_compacting(topic_id)
+            previous = db.execute(
+                "SELECT summary FROM topics WHERE id=?", (topic_id,)
+            ).fetchone()[0]
+            batch = CompactionBatch(topic_id, previous)
+            size = 0
+            entries = db.execute(
+                """SELECT id,timestamp,source,message FROM entries
+                   WHERE topic=? AND pending_since IS NOT NULL ORDER BY id""",
+                (topic_id,),
+            ).fetchall()
+            for entry in entries:
+                # Large journal limits must not turn into one unbounded model call.
+                if size >= 24000:
+                    previous = self._finish_batch(db, client, batch, max_chars)
+                    batch = CompactionBatch(topic_id, previous)
+                    size = 0
+                observation = batch.append(
+                    entry["id"], entry["timestamp"], entry["source"], entry["message"]
+                )
+                size += len(json.dumps(observation, ensure_ascii=False).encode())
+            self._finish_batch(db, client, batch, max_chars)
+        return deadline
+
+    @staticmethod
+    def _finish_batch(
+        db: sqlite3.Connection, client: Ollama, batch: CompactionBatch, max_chars: int
+    ) -> str:
+        summary, duration_ms = batch.compact(client, max_chars)
+        db.execute(
+            """UPDATE topics SET summary=?,summarized=max(summarized,?)
+               WHERE id=?""",
+            (summary, batch.last_id, batch.topic_id),
+        )
+        batch.record(db, summary, duration_ms)
+        return summary
 
     def enqueue(self, entries: Sequence[Entry]) -> None:
         if not entries:
@@ -349,7 +425,7 @@ class Topics:
             db.execute("DELETE FROM topics")
             db.execute(
                 """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL,
-                                      compaction_id=NULL"""
+                                      compaction_id=NULL,pending_since=NULL"""
             )
         return removed
 
@@ -391,7 +467,7 @@ class Topics:
                     db, centroids, vector, row["timestamp"], threshold
                 )
                 db.execute(
-                    "UPDATE entries SET topic=?,score=?,threshold=?,vector=? WHERE id=?",
+                    "UPDATE entries SET topic=?,score=?,threshold=?,vector=?,pending_since=0 WHERE id=?",
                     (
                         topic_id,
                         score,
@@ -409,7 +485,7 @@ class Topics:
         with self.connect() as db:
             topic = db.execute(
                 """SELECT t.id,t.summary,t.summarized FROM topics t
-                   JOIN entries e ON e.topic=t.id AND e.id>t.summarized
+                   JOIN entries e ON e.topic=t.id AND e.pending_since=0
                    ORDER BY e.id LIMIT 1"""
             ).fetchone()
             if topic is None:
@@ -418,8 +494,8 @@ class Topics:
             size = 0
             for row in db.execute(
                 """SELECT id,timestamp,source,message FROM entries
-                   WHERE topic=? AND id>? ORDER BY id LIMIT 32""",
-                (topic["id"], topic["summarized"]),
+                   WHERE topic=? AND pending_since=0 ORDER BY id LIMIT 32""",
+                (topic["id"],),
             ):
                 observation = batch.append(
                     row["id"], row["timestamp"], row["source"], row["message"]
@@ -487,7 +563,7 @@ class Topics:
             rows = db.execute(
                 """SELECT t.id,t.summary,t.count,t.updated,t.vector_sum,
                           (SELECT count(*) FROM entries e
-                           WHERE e.topic=t.id AND e.id>t.summarized) AS pending_entries,
+                           WHERE e.topic=t.id AND e.pending_since IS NOT NULL) AS pending_entries,
                           coalesce(c.total,0) AS compactions,c.last_compacted_at
                    FROM topics t
                    LEFT JOIN (

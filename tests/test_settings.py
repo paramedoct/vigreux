@@ -85,9 +85,14 @@ class SettingsTest(unittest.TestCase):
             patch.object(Ollama, "embed_many", return_value=[(1, 0), (0.8, 0.6)]),
             patch.object(Ollama, "chat", return_value=Reply('{"summary":"ok"}', 1)),
         ):
-            store.process_entries(self.client, entries, 0.9, merge_score=0.75)
+            store.process_entries(self.client, entries, 0.9, merge_score=0.85)
+            self.assertEqual(len(store.insights()["topics"]), 2)
+            with patch.object(Ollama, "embed_many", return_value=[(1, 0)]):
+                store.process_entries(
+                    self.client,
+                    [Entry("next", 3, "boot", "source", "ready")],
+                    0.9,
+                    merge_score=0.75,
+                )
         self.assertEqual(len(store.insights()["topics"]), 1)
-        with store.connect() as db:
-            self.assertEqual(
-                db.execute("SELECT count(*) FROM compactions").fetchone()[0], 2
-            )
+        self.assertEqual(len(store.insights()["compactions"]), 3)

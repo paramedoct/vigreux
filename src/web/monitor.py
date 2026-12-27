@@ -62,6 +62,23 @@ class Monitor:
         self.stop.set()
         self._changed.set()
 
+    def _wait_for_poll(self, options: Settings) -> None:
+        next_poll = monotonic() + options.poll_interval
+        while not self.stop.is_set() and not self._changed.is_set():
+            try:
+                deadline = self.store.compact_due(
+                    self.client, options, self._set_current_topic
+                )
+            finally:
+                self.current_topic_id = None
+            self.error = ""
+            remaining = next_poll - monotonic()
+            if remaining <= 0:
+                return
+            if deadline is not None:
+                remaining = min(remaining, max(0.0, deadline - time()))
+            self._changed.wait(remaining)
+
     def process(self) -> None:
         while not self.stop.is_set():
             try:
@@ -77,7 +94,7 @@ class Monitor:
                 )
                 if not entries:
                     self.store.mark_checked()
-                    self._changed.wait(options.poll_interval)
+                    self._wait_for_poll(options)
                     continue
                 self.current_batch = len(entries)
                 try:
@@ -87,6 +104,8 @@ class Monitor:
                         options.min_score,
                         merge_score=options.merge_score,
                         summary_max_chars=options.summary_max_chars,
+                        compaction_min_entries=options.compaction_min_entries,
+                        compaction_max_delay=options.compaction_max_delay,
                         on_compacting=self._set_current_topic,
                     )
                 finally:
