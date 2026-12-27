@@ -253,6 +253,21 @@ class TopicViewTest(unittest.TestCase):
                     expect(lines.first).to_be_in_viewport()
                     expect(lines.last).to_contain_text("<b>lost</b> 50")
                     expect(more).to_be_hidden()
+                    log_width = lines.first.evaluate("el => el.clientWidth")
+                    page.keyboard.press("Escape")
+                    page.route("**/entries", lambda route: route.fulfill(json={
+                        "entries": [{"timestamp": 0, "source": "disk", "message": "disk full"}],
+                        "before": None, "total": 2,
+                    }), times=1)
+                    page.locator(".logs").last.click()
+                    expect(lines).to_have_count(1)
+                    expect(entries.locator("#entries-status")).to_have_text("")
+                    self.assertEqual(lines.first.evaluate("el => el.clientWidth"), log_width)
+                    self.assertTrue(entries.evaluate("""dialog => {
+                        const actions = dialog.querySelector("#entries-actions");
+                        return dialog.getBoundingClientRect().right - actions.getBoundingClientRect().right
+                            > parseFloat(getComputedStyle(dialog).getPropertyValue("--rail")) + dialog.clientLeft;
+                    }"""))
                     page.keyboard.press("Escape")
                     expect(page.locator("#feed details[open]")).to_have_count(0)
                     rows.first.click()

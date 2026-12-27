@@ -205,13 +205,16 @@ body:has(dialog[open]) {overflow: hidden}
 #entries-dialog[open] {
   --action: 32px;
   --rail: 16px;
+  --track: #1c222c;
+  --edge: 10px;
   --actions: 2;
   --inset-x: 20px;
   --top-space: 16px;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   width: min(1120px, 100% - 28px);
-  background: var(--bg);
+  background: linear-gradient(to left, var(--track) var(--rail), var(--bg) var(--rail));
   border-color: #313844;
   border-radius: 0;
   overflow: hidden;
@@ -221,7 +224,7 @@ body:has(dialog[open]) {overflow: hidden}
 #entries-actions {
   position: absolute;
   top: 3px;
-  right: var(--rail);
+  right: calc(var(--rail) + var(--edge));
   display: flex;
   z-index: 1;
 }
@@ -249,11 +252,17 @@ body:has(dialog[open]) {overflow: hidden}
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-inline: var(--inset-x) calc(var(--actions) * var(--action) + 6px);
   scroll-padding-block: var(--top-space) 16px;
   scrollbar-gutter: stable;
-  scrollbar-color: #8593a7 #1c222c;
+  scrollbar-color: #8593a7 var(--track);
   outline: none;
+}
+/* Reserve the same track when the browser overlays its scrollbar. */
+#entries-content > *, #entries-content::before, #entries-content::after {
+  max-width: calc(100cqi - var(--rail));
+}
+#entries-content > * {
+  padding-inline: var(--inset-x) calc(var(--actions) * var(--action) + var(--edge) + 6px);
 }
 /* Keep the text inset without shortening the scrollbar. */
 #entries-content::before, #entries-content::after {
@@ -268,30 +277,29 @@ body:has(dialog[open]) {overflow: hidden}
 @supports selector(::-webkit-scrollbar) {
   #entries-content {scrollbar-color: auto}
   #entries-content::-webkit-scrollbar {width: var(--rail)}
-  #entries-content::-webkit-scrollbar-track {background: #1c222c}
-  #entries-content::-webkit-scrollbar-thumb {border: 2px solid #1c222c; background: #8190a6; min-height: 60px}
+  #entries-content::-webkit-scrollbar-track {background: var(--track)}
+  #entries-content::-webkit-scrollbar-thumb {border: 2px solid var(--track); background: #8190a6; min-height: 60px}
   #entries-content::-webkit-scrollbar-thumb:hover {background: #acb9cd}
   #entries-content::-webkit-scrollbar-thumb:active {background: #c7d3e4}
 }
 #entries-content ol {
   list-style: none;
   margin: 0;
-  padding: 0;
   font: 13px/1.45 ui-monospace, monospace, Pretendard;
   letter-spacing: normal;
   white-space: pre-wrap;
   word-break: normal;
 }
 @media (pointer: coarse) {
-  #entries-dialog[open] {--action: 40px}
+  #entries-dialog[open] {--action: 40px; --edge: 3px}
 }
 @media (max-width: 770px) {
   #entries-dialog[open] {--inset-x: 16px}
 }
 @media (max-width: 540px) {
-  #entries-dialog[open] {--action: 40px; --top-space: 46px}
+  #entries-dialog[open] {--action: 40px; --edge: 6px; --top-space: 46px}
   #entries-actions {top: 1px}
-  #entries-content {padding-right: var(--inset-x)}
+  #entries-content > * {padding-right: var(--inset-x)}
 }
 @media (max-width: 370px) {
   #entries-dialog[open] {--inset-x: 12px}

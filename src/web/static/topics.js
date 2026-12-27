@@ -114,7 +114,7 @@ async function entryPage(path, before) {
     const at = new Date(entry.timestamp / 1000);
     return `${journalDate.format(at)} ${clock.format(at)} ${entry.source}: ${entry.message || "(빈 메시지)"}`;
   });
-  return {lines, before: page.before, total: page.total};
+  return {lines, before: page.before};
 }
 
 async function copyLogs(text, active) {
@@ -160,7 +160,7 @@ function showEntries(path, title) {
   copy.classList.remove("copied");
   more.hidden = true;
   error.textContent = "";
-  let before, total, feedbackTimer;
+  let before, feedbackTimer;
   async function load() {
     if (document.activeElement === more) content.focus({preventScroll: true});
     copy.disabled = more.disabled = true;
@@ -168,15 +168,12 @@ function showEntries(path, title) {
     try {
       const page = await entryPage(path, before);
       if (!active()) return;
-      total ??= page.total;
       const lines = document.createDocumentFragment();
       for (const line of page.lines) append(lines, "li", line);
       const newest = lines.lastElementChild;
       records.prepend(lines);
       before = page.before;
-      status.textContent = "";
-      if (!records.childElementCount) status.textContent = "보관된 원본이 없습니다.";
-      else if (!before && records.childElementCount < total) status.textContent = "보관된 원본만 표시합니다.";
+      status.textContent = records.childElementCount ? "" : "보관된 원본이 없습니다.";
       more.classList.remove("retry");
       more.title = "이전 기록 더 보기";
       more.hidden = !before;
