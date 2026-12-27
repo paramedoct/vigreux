@@ -11,18 +11,35 @@
   <script src="/topics.js" defer></script>
 </head>
 <body>
-  <header>
-    <div class="vitals wrap">
-      <button id="monitor" aria-expanded="false" aria-controls="metrics" aria-label="요약 대기 및 모니터링" aria-describedby="pending">
+  <header class="wrap">
+    <nav class="vitals" aria-label="토픽 목록 도구">
+      <div class="date">
+        <h2 id="day"></h2>
+        <p id="total" aria-live="polite"></p>
+      </div>
+      <button id="monitor" aria-expanded="false" aria-controls="metrics host-metrics" aria-label="요약 대기 및 모니터링" aria-describedby="pending">
         <span>요약 대기</span>
         <b id="pending">–</b>
         <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <div class="host-metrics">
+      <div id="host-metrics" class="host-metrics">
         <span>RAM <b id="host-ram">–</b></span>
         <span>SD <b id="host-sd">–</b></span>
         <span>CPU <b id="host-temp">–</b></span>
         <span>PMIC <b id="host-pmic">–</b></span>
+      </div>
+      <div id="tools">
+        <button id="search" aria-label="요약 검색" aria-expanded="false" aria-controls="query">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.6" cy="10.6" r="7.4"/><path d="m16 16 5 5"/></svg>
+        </button>
+        <button id="sort">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h10M3 12h7M3 18h4M18 4v16m-4-4 4 4 4-4"/></svg>
+          <span>최신순</span>
+        </button>
+      </div>
+      <div id="query" hidden>
+        <input type="search" aria-label="요약 검색" placeholder="요약 검색" autocomplete="off">
+        <button aria-label="검색 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
       </div>
       <button id="settings" aria-label="설정" aria-haspopup="dialog" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -30,8 +47,8 @@
           <circle cx="12" cy="12" r="3.2"/>
         </svg>
       </button>
-    </div>
-    <aside class="wrap" id="metrics" aria-labelledby="monitor" hidden>
+    </nav>
+    <aside id="metrics" aria-labelledby="monitor" hidden>
       <dl>
         <dt>연결 상태</dt><dd id="connection">연결 중</dd>
         <dt>현재 작업</dt><dd id="work">–</dd>
@@ -48,23 +65,6 @@
   <main class="wrap">
     <section aria-label="vigreux">
       <p id="alert" role="alert" hidden></p>
-      <nav aria-label="토픽 목록 도구">
-        <h2 id="day"></h2>
-        <p id="total" aria-live="polite"></p>
-        <div id="tools">
-          <button id="search" aria-label="요약 검색" aria-expanded="false" aria-controls="query">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.6" cy="10.6" r="7.4"/><path d="m16 16 5 5"/></svg>
-          </button>
-          <button id="sort">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h10M3 12h7M3 18h4M18 4v16m-4-4 4 4 4-4"/></svg>
-            <span>최신순</span>
-          </button>
-        </div>
-        <div id="query" hidden>
-          <input type="search" aria-label="요약 검색" placeholder="요약 검색" autocomplete="off">
-          <button aria-label="검색 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
-        </div>
-      </nav>
       <p id="status" hidden></p>
       <div id="feed"></div>
       <template id="row">

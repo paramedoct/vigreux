@@ -159,6 +159,13 @@ class TopicViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     expect(page).to_have_title("vigreux")
                     expect(page.locator("#settings")).to_be_enabled()
+                    first_day = page.locator(".vitals #day")
+                    next_day = page.locator("#feed .group h2")
+                    expect(first_day).to_be_visible()
+                    expect(next_day).to_have_count(1)
+                    latest, earliest = first_day.inner_text(), next_day.inner_text()
+                    self.assertNotEqual(latest, earliest)
+                    expect(page.locator(".host-metrics")).to_be_visible()
                     self.assertEqual(
                         page.locator(".vitals b").evaluate_all("xs => xs.map(x => x.id)"),
                         ["pending", "host-ram", "host-sd", "host-temp", "host-pmic"],
@@ -173,12 +180,16 @@ class TopicViewTest(unittest.TestCase):
                     expect(page.locator("#feed .group")).to_have_count(2)
                     page.click("#sort")
                     expect(rows).to_have_text(["Offline", "Low space"])
+                    expect(first_day).to_have_text(earliest)
+                    expect(next_day).to_have_text(latest)
                     page.click("#search")
                     query = page.get_by_role("searchbox")
                     query.fill("other")
                     expect(rows).to_have_count(0)
                     query.fill("OFF")
                     expect(rows).to_have_text(["Offline"])
+                    expect(first_day).to_have_text(earliest)
+                    expect(next_day).to_have_count(0)
                     query.press("Escape")
                     expect(rows).to_have_count(2)
 
@@ -240,6 +251,12 @@ class TopicViewTest(unittest.TestCase):
                     page.keyboard.press("Escape")
 
                     page.set_viewport_size({"width": 320, "height": 780})
+                    expect(first_day).to_be_visible()
+                    expect(page.locator(".host-metrics")).to_be_hidden()
+                    page.click("#monitor")
+                    expect(page.locator(".host-metrics")).to_be_visible()
+                    self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                    page.click("#monitor")
                     detail.locator("p button").click()
                     expect(entries).to_contain_text("<b>lost</b>")
                     self.assertTrue(content.evaluate(
