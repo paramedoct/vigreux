@@ -58,3 +58,11 @@ class CompactTests(unittest.TestCase):
                     "earlier",
                     [{"time": "2026-01-01", "source": "kernel", "message": "raw"}],
                 )
+
+    def test_custom_summary_limit_controls_prompt_and_output(self) -> None:
+        model = Mock()
+        model.chat.return_value = Reply('{"summary":"ready"}', None)
+        self.assertEqual(compact_journal(model, "", [], 3), "rea")
+        instructions = model.chat.call_args.args[0][0]["content"]
+        self.assertIn("3자", instructions)
+        self.assertNotIn("600자", instructions)

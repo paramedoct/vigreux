@@ -33,9 +33,9 @@ class CompactionBatch:
         self.observations.append(observation)
         return observation
 
-    def compact(self, client: Ollama) -> tuple[str, float]:
+    def compact(self, client: Ollama, max_chars: int) -> tuple[str, float]:
         started = monotonic()
-        summary = compact_journal(client, self.previous, self.observations)
+        summary = compact_journal(client, self.previous, self.observations, max_chars)
         return summary, round((monotonic() - started) * 1000, 1)
 
     def record(self, db: sqlite3.Connection, summary: str, duration_ms: float) -> None:

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+from math import ceil
 
+from memory.settings import Settings
 from ollama_client import Ollama, OllamaError
 
 _FORMAT = {
@@ -33,7 +35,7 @@ JOURNAL_PROMPT = (
     "건수와 최초·최종 시각으로 합친다. 장애는 시작, 마지막 관측, 복구 여부와 미해결 여부를 남긴다. "
     "이전 요약과 새 기록이 충돌하면 새 기록을 우선한다. 대상, 오류 코드, 수치와 상태 전환은 보존한다. "
     "관측되지 않은 원인, 복구, 현재 상태를 추측하지 않는다. 개인 식별 정보와 인증 값은 생략한다. "
-    "조언이나 질문 없이 한국어 최대 3문장, 600자 이내의 한 문단으로 작성한다. "
+    "조언이나 질문 없이 한국어 최대 3문장, {max_chars}자 이내의 한 문단으로 작성한다. "
     "summary 필드에 요약문만 담고 입력 구조와 도구 호출 표시는 복사하지 않는다."
 )
 
@@ -58,15 +60,19 @@ def sanitize_journal_summary(text: str) -> str:
 
 
 def compact_journal(
-    client: Ollama, previous: str, observations: list[dict[str, str]]
+    client: Ollama,
+    previous: str,
+    observations: list[dict[str, str]],
+    max_chars: int = Settings.summary_max_chars,
 ) -> str:
     payload = json.dumps(
         {"previous": sanitize_journal_summary(previous), "entries": observations},
         ensure_ascii=False,
     )
+    output_tokens = max(1024, ceil(1024 * max_chars / Settings.summary_max_chars))
     reply = client.chat(
         [
-            {"role": "system", "content": JOURNAL_PROMPT},
+            {"role": "system", "content": JOURNAL_PROMPT.format(max_chars=max_chars)},
             {
                 "role": "user",
                 "content": payload
@@ -77,11 +83,11 @@ def compact_journal(
         think=False,
         generation_options={
             "temperature": 0,
-            "num_ctx": max(4096, len(payload.encode()) + 1024),
-            "num_predict": 1024,
+            "num_ctx": max(4096, len(payload.encode()) + output_tokens),
+            "num_predict": output_tokens,
         },
     )
     summary = sanitize_journal_summary(_parse_summary(reply.text))
     if not summary:
         raise OllamaError("Invalid topic summary")
-    return summary[:600]
+    return summary[:max_chars]

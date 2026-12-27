@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Literal
 
+from memory.settings import Settings
+
 
 @dataclass(frozen=True)
 class Entry:
@@ -23,11 +25,11 @@ class Entry:
 
 # Keep journal batches below the model context budget while avoiding excessive
 # one-topic compaction calls for a large backlog.
-BATCH_SIZE = 128
+BATCH_SIZE = Settings.batch_size
 IGNORED_SOURCES = frozenset({"ollama"})
 
 
-def redact(message: str) -> str:
+def redact(message: str, limit: int = Settings.message_max_chars) -> str:
     message = re.sub(r"(?i)https?://\S+", "[url]", message)
     message = re.sub(
         r"""(?ix)(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|bearer|private[ _]key|command\s*=)""",
@@ -35,10 +37,10 @@ def redact(message: str) -> str:
         message,
         count=1,
     )
-    return message.split("[sensitive]", 1)[0][:512].strip()
+    return message.split("[sensitive]", 1)[0][:limit].strip()
 
 
-def entry(line: bytes) -> Entry:
+def entry(line: bytes, message_max_chars: int = Settings.message_max_chars) -> Entry:
     row = json.loads(line)
     cursor = row["__CURSOR"]
     if not isinstance(cursor, str) or not cursor:
@@ -50,12 +52,17 @@ def entry(line: bytes) -> Entry:
         int(row["__REALTIME_TIMESTAMP"]),
         str(row["_BOOT_ID"]),
         str(source or "system")[:128],
-        redact(message) if isinstance(message, str) else "[binary or unavailable]",
+        redact(
+            message if isinstance(message, str) else "[binary or unavailable]",
+            message_max_chars,
+        ),
     )
 
 
 def _journal_entries(
-    cursor: str | None, operation: Literal["read", "count"]
+    cursor: str | None,
+    operation: Literal["read", "count"],
+    message_max_chars: int = Settings.message_max_chars,
 ) -> Generator[Entry, None, None]:
     command = [
         "/usr/bin/journalctl",
@@ -69,7 +76,7 @@ def _journal_entries(
         assert process.stdout is not None
         try:
             for line in process.stdout:
-                item = entry(line)
+                item = entry(line, message_max_chars)
                 if item.source in IGNORED_SOURCES:
                     continue
                 if cursor:
@@ -104,8 +111,14 @@ def pending_count(cursor: str | None) -> int:
     return sum(1 for _ in _journal_entries(cursor, "count"))
 
 
-def read_batch(cursor: str | None) -> tuple[list[Entry], int]:
+def read_batch(
+    cursor: str | None,
+    limit: int = BATCH_SIZE,
+    message_max_chars: int = Settings.message_max_chars,
+) -> tuple[list[Entry], int]:
     """Keep only the next batch while counting the full pending journal."""
-    entries = _journal_entries(cursor, "read")
-    batch = list(islice(entries, BATCH_SIZE))
+    if limit < 1 or message_max_chars < 1:
+        raise ValueError("Invalid journal limits")
+    entries = _journal_entries(cursor, "read", message_max_chars)
+    batch = list(islice(entries, limit))
     return batch, len(batch) + sum(1 for _ in entries)

@@ -76,3 +76,13 @@ class JournalTest(unittest.TestCase):
             read(None)
         with self.assertRaisesRegex(OSError, "Unable to count"):
             pending_count(None)
+
+    def test_custom_limits_preserve_redaction_and_backlog_count(self) -> None:
+        self.process.stdout = [
+            journal_line("a").replace(b"online", b"ok password=hidden"),
+            journal_line("b"),
+            journal_line("c"),
+        ]
+        batch, pending = read_batch(None, 2, 5)
+        self.assertEqual([item.message for item in batch], ["ok", "onlin"])
+        self.assertEqual(pending, 3)

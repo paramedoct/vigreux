@@ -14,6 +14,7 @@ from memory.batch import CompactionBatch
 from memory.centroids import Centroid, closest, neighbors, similarities
 from memory.compaction import sanitize_journal_summary
 from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
+from memory.settings import Settings
 from ollama_client import Ollama, OllamaError
 
 __all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
@@ -141,7 +142,12 @@ class Topics:
         with self.connect() as db:
             db.execute("UPDATE progress SET checked=?", (int(time()),))
 
-    def migrate_legacy(self, client: Ollama, threshold: float) -> int:
+    def migrate_legacy(
+        self,
+        client: Ollama,
+        threshold: float,
+        summary_max_chars: int = Settings.summary_max_chars,
+    ) -> int:
         """Finish only the outstanding work from the staged pipeline."""
         with self.connect() as db:
             count: int = db.execute(
@@ -153,17 +159,21 @@ class Topics:
             return 0
         while self.assign(client, threshold):
             pass
-        while self.summarize(client):
+        while self.summarize(client, summary_max_chars):
             pass
         return count
 
     @staticmethod
-    def _merge_summary(left: str, right: str) -> str:
+    def _merge_summary(left: str, right: str, max_chars: int) -> str:
         parts = (sanitize_journal_summary(value) for value in (left, right))
-        return " ".join(part for part in parts if part)[:1200]
+        return " ".join(part for part in parts if part)[:max_chars]
 
     def _merge_similar_topics(
-        self, db: sqlite3.Connection, centroids: dict[int, Centroid], threshold: float
+        self,
+        db: sqlite3.Connection,
+        centroids: dict[int, Centroid],
+        threshold: float,
+        summary_max_chars: int,
     ) -> int:
         merged = 0
         while True:
@@ -198,7 +208,9 @@ class Topics:
                     winner["count"] + loser["count"],
                     max(winner["updated"], loser["updated"]),
                     winner_title,
-                    self._merge_summary(winner["summary"], loser["summary"]),
+                    self._merge_summary(
+                        winner["summary"], loser["summary"], summary_max_chars
+                    ),
                     max(winner["summarized"], loser["summarized"]),
                     left,
                 ),
@@ -206,13 +218,17 @@ class Topics:
             db.execute("DELETE FROM topics WHERE id=?", (right,))
             merged += 1
 
-    def merge_similar_topics(self, threshold: float) -> int:
+    def merge_similar_topics(
+        self, threshold: float, summary_max_chars: int = Settings.summary_max_chars
+    ) -> int:
         if not -1 <= threshold <= 1:
             raise ValueError("Invalid topic merge threshold")
         with self.connect() as db:
             # A threshold change with no matches can finish during compaction.
             db.execute("BEGIN")
-            return self._merge_similar_topics(db, _load_centroids(db), threshold)
+            return self._merge_similar_topics(
+                db, _load_centroids(db), threshold, summary_max_chars
+            )
 
     def _validate_assignment(self, client: Ollama, threshold: float) -> None:
         if client.embedding_model != self.model or not -1 <= threshold <= 1:
@@ -241,6 +257,7 @@ class Topics:
         on_compacting: Callable[[int], None] | None = None,
         *,
         merge_score: float | None = None,
+        summary_max_chars: int = Settings.summary_max_chars,
     ) -> int:
         """Commit journal inputs, centroid changes and summaries together."""
         self._validate_assignment(client, threshold)
@@ -292,14 +309,14 @@ class Topics:
             for batch in batches.values():
                 if on_compacting is not None:
                     on_compacting(batch.topic_id)
-                summary, duration_ms = batch.compact(client)
+                summary, duration_ms = batch.compact(client, summary_max_chars)
                 db.execute(
                     """UPDATE topics SET summary=?,summarized=?,updated=max(updated,?)
                        WHERE id=?""",
                     (summary, batch.last_id, entries[-1].timestamp, batch.topic_id),
                 )
                 batch.record(db, summary, duration_ms)
-            self._merge_similar_topics(db, centroids, merge_score)
+            self._merge_similar_topics(db, centroids, merge_score, summary_max_chars)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
@@ -385,7 +402,9 @@ class Topics:
                 )
             return len(rows)
 
-    def summarize(self, client: Ollama) -> bool:
+    def summarize(
+        self, client: Ollama, summary_max_chars: int = Settings.summary_max_chars
+    ) -> bool:
         """Advance one topic by a bounded chunk, retaining all original entries."""
         with self.connect() as db:
             topic = db.execute(
@@ -408,7 +427,7 @@ class Topics:
                 size += len(str(observation).encode())
                 if size >= 3000:
                     break
-        summary, duration_ms = batch.compact(client)
+        summary, duration_ms = batch.compact(client, summary_max_chars)
         with self.connect() as db:
             db.execute(
                 """UPDATE topics SET summary=?,summarized=?

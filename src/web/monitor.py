@@ -29,8 +29,10 @@ class Monitor:
         self.options = load_settings(self.settings, self.defaults)
         self._settings_lock = Lock()
         self._changed = Event()
-        self.store.migrate_legacy(client, self.minimum)
-        self.store.merge_similar_topics(self.options.merge_score)
+        self.store.migrate_legacy(client, self.minimum, self.options.summary_max_chars)
+        self.store.merge_similar_topics(
+            self.options.merge_score, self.options.summary_max_chars
+        )
         self._merge_score = self.options.merge_score
         self.error = ""
         self.stop = Event()
@@ -66,12 +68,16 @@ class Monitor:
                 self._changed.clear()
                 options = self.options
                 if self._merge_score != options.merge_score:
-                    self.store.merge_similar_topics(options.merge_score)
+                    self.store.merge_similar_topics(
+                        options.merge_score, options.summary_max_chars
+                    )
                     self._merge_score = options.merge_score
-                entries, self.backlog_entries = read_batch(self.store.cursor())
+                entries, self.backlog_entries = read_batch(
+                    self.store.cursor(), options.batch_size, options.message_max_chars
+                )
                 if not entries:
                     self.store.mark_checked()
-                    self._changed.wait(2)
+                    self._changed.wait(options.poll_interval)
                     continue
                 self.current_batch = len(entries)
                 try:
@@ -80,6 +86,7 @@ class Monitor:
                         entries,
                         options.min_score,
                         merge_score=options.merge_score,
+                        summary_max_chars=options.summary_max_chars,
                         on_compacting=self._set_current_topic,
                     )
                 finally:
@@ -98,7 +105,11 @@ class Monitor:
         return {
             **insights,
             "error": self.error
-            or ("Collector delayed" if checked and time() - checked > 120 else ""),
+            or (
+                "Collector delayed"
+                if checked and time() - checked > max(120, options.poll_interval + 30)
+                else ""
+            ),
             "min_score": options.min_score,
             "settings": asdict(options),
             "defaults": asdict(self.defaults),
