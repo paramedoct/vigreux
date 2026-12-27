@@ -280,7 +280,7 @@ function renderQueue(queued) {
   for (const topic of queued) {
     const button = append(queue, "button", `#${topic.id} · 대기 ${entries(topic.pending_entries)} · ${topic.summary || "첫 요약 대기 중"}`);
     button.onclick = () => {
-      if (!byId("query").hidden) search(false);
+      if (query.value) clearSearch();
       const row = byId("feed").querySelector(`details[data-id="${topic.id}"]`);
       row.open = true;
       row.querySelector("summary").focus();
@@ -351,25 +351,35 @@ byId("monitor").onclick = () => {
   metrics.hidden = !metrics.hidden;
   byId("monitor").setAttribute("aria-expanded", String(!metrics.hidden));
 };
-byId("sort").onclick = () => {
+const sort = byId("sort");
+const latestTitle = sort.title;
+sort.onclick = () => {
   oldest = !oldest;
-  byId("sort").querySelector("span").textContent = oldest ? "오래된순" : "최신순";
-  byId("sort").classList.toggle("reverse", oldest);
+  sort.title = oldest ? "오래된순 · 최신순으로 변경" : latestTitle;
+  sort.setAttribute("aria-label", sort.title);
+  sort.classList.toggle("reverse", oldest);
   render();
 };
-function search(active) {
-  byId("tools").hidden = active;
-  byId("query").hidden = !active;
-  byId("search").setAttribute("aria-expanded", active);
-  if (active) query.focus();
-  else {
-    query.value = "";
-    render();
-    byId("search").focus();
-  }
+function updateSearch() {
+  byId("clear").hidden = !query.value;
+  render();
 }
-byId("search").onclick = () => search(true);
-document.querySelector("#query button").onclick = () => search(false);
-query.oninput = render;
-query.onkeydown = event => { if (event.key === "Escape") search(false); };
+function clearSearch() {
+  query.value = "";
+  updateSearch();
+}
+byId("clear").onclick = () => {
+  clearSearch();
+  query.focus();
+};
+byId("query").onsubmit = event => {
+  event.preventDefault();
+  updateSearch();
+  if (query.value.trim()) query.blur();
+  else query.focus();
+};
+query.oninput = updateSearch;
+query.onkeydown = event => {
+  if (event.key === "Escape" && !event.isComposing) clearSearch();
+};
 refresh();

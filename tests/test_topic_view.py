@@ -159,6 +159,23 @@ class TopicViewTest(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{server.server_port}/")
                     expect(page).to_have_title("vigreux")
                     expect(page.locator("#settings")).to_be_enabled()
+                    query = page.get_by_role("searchbox")
+                    expect(query).to_be_visible()
+                    sort = page.locator("#sort")
+                    expect(sort).to_have_text("")
+                    sort_label = sort.get_attribute("aria-label")
+                    self.assertTrue(sort_label)
+                    self.assertTrue(page.locator("#tools").evaluate("""tools => {
+                        const [query, sort, settings] = Array.from(
+                            tools.children, item => item.getBoundingClientRect()
+                        );
+                        return query.left > tools.getBoundingClientRect().left
+                            && settings.right === tools.getBoundingClientRect().right
+                            && sort.left - query.right === settings.left - sort.right
+                            && sort.width === settings.width
+                            && sort.height === settings.height
+                            && settings.bottom < document.querySelector("#day").getBoundingClientRect().top;
+                    }"""))
                     first_day = page.locator(".vitals #day")
                     next_day = page.locator("#feed .group h2")
                     expect(first_day).to_be_visible()
@@ -178,19 +195,26 @@ class TopicViewTest(unittest.TestCase):
                     rows = page.locator("#feed summary .text")
                     expect(rows).to_have_text(["Low space", "Offline"])
                     expect(page.locator("#feed .group")).to_have_count(2)
-                    page.click("#sort")
+                    sort.click()
+                    self.assertNotEqual(sort.get_attribute("aria-label"), sort_label)
                     expect(rows).to_have_text(["Offline", "Low space"])
                     expect(first_day).to_have_text(earliest)
                     expect(next_day).to_have_text(latest)
                     page.click("#search")
-                    query = page.get_by_role("searchbox")
+                    expect(query).to_be_focused()
                     query.fill("other")
                     expect(rows).to_have_count(0)
+                    page.click("#clear")
+                    expect(query).to_have_value("")
+                    expect(rows).to_have_count(2)
                     query.fill("OFF")
+                    query.press("Enter")
                     expect(rows).to_have_text(["Offline"])
                     expect(first_day).to_have_text(earliest)
                     expect(next_day).to_have_count(0)
                     query.press("Escape")
+                    expect(query).to_be_visible()
+                    expect(query).to_have_value("")
                     expect(rows).to_have_count(2)
 
                     entries = page.locator("#entries-dialog")
@@ -282,7 +306,8 @@ class TopicViewTest(unittest.TestCase):
                     expect(page.locator("#pending")).to_contain_text("1")
                     queued.click()
                     expect(page.locator("details[open] summary")).to_contain_text("Offline")
-                    expect(query).to_be_hidden()
+                    expect(query).to_be_visible()
+                    expect(query).to_have_value("")
                     browser.close()
                 finally:
                     server.shutdown()
