@@ -61,7 +61,8 @@
       <dl>
         <dt>요약 모델</dt><dd id="model">–</dd>
         <dt>임베딩 모델</dt><dd id="embedding-model">–</dd>
-        <dt>최소 유사도</dt><dd id="current-score">–</dd>
+        <dt>분류 유사도</dt><dd id="current-score">–</dd>
+        <dt>병합 유사도</dt><dd id="current-merge-score">–</dd>
       </dl>
       <div id="consolidation-queue" hidden></div>
     </aside>
@@ -106,17 +107,54 @@
       <p id="entries-status" role="status"></p>
     </div>
   </dialog>
-  <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <div class="dialog-heading">
-      <h2 id="settings-title">토픽 설정</h2>
-      <button type="button" class="close" aria-label="설정 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
-    </div>
-    <form id="threshold">
-      <label for="minimum">최소 유사도 <span>−1 ~ 1</span></label>
-      <input id="minimum" type="number" min="-1" max="1" step="any" required aria-describedby="merge-note">
-      <p id="merge-note">저장하면 기준을 충족하는 기존 토픽이 즉시 합쳐집니다. 값을 다시 높여도 합쳐진 토픽은 분리되지 않습니다.</p>
+  <dialog id="settings-dialog" aria-label="설정">
+    <form id="preferences" novalidate>
+      <div class="layout" tabindex="-1" autofocus>
+        <section>
+          <div>
+            <label for="minimum">분류 유사도</label>
+            <input id="minimum" name="min_score" type="number" inputmode="decimal" min="-1" max="1" step="any" required>
+          </div>
+          <div>
+            <label for="merge_score">병합 유사도</label>
+            <input id="merge_score" name="merge_score" type="number" inputmode="decimal" min="-1" max="1" step="any" required>
+          </div>
+        </section>
+        <section>
+          <div>
+            <label for="compaction_min_entries">요약 시작 건수 <span>(건)</span></label>
+            <input id="compaction_min_entries" name="compaction_min_entries" type="number" inputmode="numeric" min="1" max="1000" step="1" required>
+          </div>
+          <div>
+            <label for="batch_size">회당 수집 건수 <span>(건)</span></label>
+            <input id="batch_size" name="batch_size" type="number" inputmode="numeric" min="1" max="1024" step="1" required>
+          </div>
+        </section>
+        <section>
+          <div>
+            <label for="compaction_max_delay">요약 대기 시간 <span>(초)</span></label>
+            <input id="compaction_max_delay" name="compaction_max_delay" type="number" inputmode="numeric" min="1" max="86400" step="1" required>
+          </div>
+          <div>
+            <label for="poll_interval">수집 간격 <span>(초)</span></label>
+            <input id="poll_interval" name="poll_interval" type="number" inputmode="numeric" min="1" max="3600" step="1" required>
+          </div>
+        </section>
+        <section>
+          <div>
+            <label for="summary_max_chars">요약 길이 제한 <span>(자)</span></label>
+            <input id="summary_max_chars" name="summary_max_chars" type="number" inputmode="numeric" min="1" max="5000" step="1" required>
+          </div>
+          <div>
+            <label for="message_max_chars">로그 길이 제한 <span>(자)</span></label>
+            <input id="message_max_chars" name="message_max_chars" type="number" inputmode="numeric" min="1" max="8192" step="1" required>
+          </div>
+        </section>
+      </div>
+      <output id="feedback" role="status" hidden></output>
       <footer>
-        <span id="feedback" role="status"></span>
+        <button type="button" id="reset">기본값 복원</button>
+        <button type="button" id="close">닫기</button>
         <button type="submit" id="save" disabled>저장</button>
       </footer>
     </form>

@@ -2,7 +2,9 @@
 
 const byId = id => document.getElementById(id);
 const query = document.querySelector("#query input");
-const minimum = byId("minimum");
+const form = byId("preferences");
+const fields = [...form.querySelectorAll("input")];
+const save = byId("save");
 const settings = byId("settings-dialog");
 const journal = byId("entries-dialog");
 const day = new Intl.DateTimeFormat("ko-KR", {month:"long", day:"numeric", weekday:"short"});
@@ -17,7 +19,8 @@ const duration = ms => Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}초` : "�
 const topics = new Map();
 let oldest = false;
 let lastContent;
-let score;
+let saved;
+let defaults;
 let saving = false;
 
 async function requestJSON(url, options = {}, timeout = 6500) {
@@ -34,7 +37,7 @@ function connection(label, state) {
   byId("alert").textContent = state === "error" ? label : "";
 }
 
-function monitor(data, queued) {
+function monitor(data, queued, previous) {
   const work = data.processing;
   if (data.error) connection(data.error, "error");
   else connection("연결됨", "ready");
@@ -42,7 +45,10 @@ function monitor(data, queued) {
   renderHostMetrics(data.host_metrics);
   byId("model").textContent = displayModelName(data.model);
   byId("embedding-model").textContent = displayModelName(data.embedding_model);
-  if (!saving) setScore(data.min_score);
+  if (!settings.open && !saving && saved === previous) {
+    defaults = data.defaults;
+    setSettings(data.settings);
+  }
 
   let task = "대기 중";
   if (data.error) task = "일시 중지";
@@ -65,45 +71,88 @@ for (const button of document.querySelectorAll(".close")) {
   button.onclick = () => button.closest("dialog").close();
 }
 
-function setScore(value) {
-  score = value;
-  byId("settings").disabled = !Number.isFinite(score);
-  byId("current-score").textContent = String(score);
-  byId("save").disabled = saving || minimum.valueAsNumber === score;
+function setSettings(values) {
+  saved = values;
+  byId("current-score").textContent = String(values.min_score);
+  byId("current-merge-score").textContent = String(values.merge_score);
+  byId("settings").disabled = false;
+}
+
+function notifyUser(message) {
+  byId("feedback").textContent = message;
+  byId("feedback").hidden = !message;
+}
+
+function matches(values) {
+  return fields.every(input => input.valueAsNumber === values[input.name]);
+}
+
+function updateControls() {
+  save.disabled = saving || matches(saved);
+  byId("reset").disabled = saving || matches(defaults);
+  const merge = byId("merge_score");
+  notifyUser(merge.validity.valid && merge.valueAsNumber < saved.merge_score
+    ? "병합한 토픽은 다시 분리할 수 없습니다." : "");
+}
+
+function loadDraft(values) {
+  for (const input of fields) input.value = values[input.name];
+  updateControls();
 }
 
 byId("settings").onclick = () => {
-  minimum.value = score;
-  byId("feedback").textContent = "";
-  byId("save").disabled = true;
+  loadDraft(saved);
+  form.querySelector(".layout").scrollTop = 0;
   settings.showModal();
-  minimum.focus();
-  minimum.select();
 };
-minimum.oninput = () => {
-  byId("feedback").textContent = "";
-  byId("save").disabled = minimum.valueAsNumber === score;
+byId("close").onclick = () => settings.close();
+byId("reset").onclick = () => loadDraft(defaults);
+settings.onclick = event => {
+  if (event.target === settings && !saving) settings.close();
 };
-byId("threshold").onsubmit = async event => {
+settings.oncancel = event => {
+  if (saving) event.preventDefault();
+};
+form.oninput = updateControls;
+form.addEventListener("focusin", event => {
+  if (event.target.type === "number") event.target.select();
+});
+form.onkeydown = event => {
+  if (!event.isComposing && event.target.type === "number" && event.key === "Enter") {
+    event.preventDefault();
+    event.target.blur();
+  }
+};
+form.onsubmit = async event => {
   event.preventDefault();
-  if (saving || minimum.valueAsNumber === score) return;
-  const value = minimum.valueAsNumber;
+  if (saving || save.disabled) return;
+  const invalid = fields.find(input => !input.validity.valid);
+  if (invalid) {
+    invalid.focus();
+    const range = invalid.min + " ~ " + invalid.max;
+    notifyUser(range + (invalid.step === "any" ? " 사이로 입력하세요." : " 사이의 정수를 입력하세요."));
+    return;
+  }
+  const data = Object.fromEntries(fields.map(input => [input.name, input.valueAsNumber]));
   saving = true;
-  minimum.disabled = byId("save").disabled = true;
-  byId("feedback").textContent = "저장 중…";
+  for (const input of fields) input.readOnly = true;
+  byId("close").disabled = byId("reset").disabled = save.disabled = true;
+  notifyUser("저장 중…");
   try {
     const result = await requestJSON("/api/recall/settings", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({min_score: value}),
+      body: JSON.stringify(data),
     }, 8000);
-    setScore(result.min_score);
-    byId("feedback").textContent = "저장했습니다.";
+    setSettings(result);
+    settings.close();
   } catch {
-    byId("feedback").textContent = "저장 결과를 확인할 수 없습니다.";
+    notifyUser("저장 결과를 확인할 수 없습니다.");
   } finally {
     saving = false;
-    minimum.disabled = false;
-    byId("save").disabled = minimum.valueAsNumber === score;
+    for (const input of fields) input.readOnly = false;
+    byId("close").disabled = false;
+    save.disabled = matches(saved);
+    byId("reset").disabled = matches(defaults);
   }
 };
 
@@ -334,9 +383,10 @@ function render() {
 
 async function refresh() {
   try {
+    const previous = saved;
     const data = await requestJSON("/api/topics");
     const queued = data.topics.filter(topic => topic.pending);
-    monitor(data, queued);
+    monitor(data, queued, previous);
     const content = JSON.stringify([data.topics, data.compactions]);
     if (content !== lastContent) {
       topics.clear();

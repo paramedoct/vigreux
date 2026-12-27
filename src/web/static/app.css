@@ -64,7 +64,7 @@ svg {
 }
 .arrow {width: 15px; color: var(--muted)}
 details[open] .arrow, button[aria-expanded=true] .arrow {transform: rotate(180deg)}
-#tools, #query, .vitals, .date, .dialog-heading, footer, #threshold label {
+#tools, #query, .vitals, .date, footer {
   display: flex;
   align-items: center;
 }
@@ -95,7 +95,7 @@ details[open] .arrow, button[aria-expanded=true] .arrow {transform: rotate(180de
 #sort, #settings {background: var(--surface); border: 1px solid #343e50}
 :is(#sort, #settings):is(:hover, :focus-visible, .reverse) {color: var(--accent); border-color: var(--accent)}
 #sort.reverse .direction {transform: translateY(24px) scaleY(-1)}
-.vitals, dl, footer, #threshold label span {color: var(--muted); font-size: 13px}
+.vitals, dl, footer {color: var(--muted); font-size: 13px}
 #connection[data-state=error], #alert, .pending {color: #ffc080}
 #alert {padding-top: 8px}
 .pending {font-size: 13px; margin-right: 8px}
@@ -197,9 +197,6 @@ dialog {
 }
 dialog::backdrop {background: #040811ad}
 body:has(dialog[open]) {overflow: hidden}
-.dialog-heading, footer {justify-content: space-between; gap: 10px; padding: 8px 16px}
-.dialog-heading {border-bottom: 1px solid #343e50}
-.dialog-heading h2 {color: var(--ink); font-size: 16px}
 .close {margin-right: -8px}
 .close svg {width: 20px; height: 20px}
 #entries-dialog[open] {
@@ -316,13 +313,6 @@ body:has(dialog[open]) {overflow: hidden}
 @media (max-width: 370px) {
   #entries-dialog[open] {--inset-x: 12px}
 }
-#settings-dialog {width: min(380px, 100% - 28px)}
-#threshold {padding: 16px}
-#threshold label {justify-content: space-between}
-#minimum {width: 100%; padding: 9px 12px; margin-top: 8px; background: var(--bg); border: 1px solid #414c60; border-radius: 6px}
-#merge-note {font-size: 13px; color: var(--text); margin: 10px 0 16px}
-#threshold footer {padding: 0}
-#save {background: var(--accent); color: var(--bg); padding-inline: 16px; font-weight: 650; border-radius: 6px}
 button:disabled {opacity: .5; cursor: default}
 @media (max-width: 1120px) {
   .vitals {font-size: 12px; gap: 10px}
@@ -377,4 +367,81 @@ button:disabled {opacity: .5; cursor: default}
   button {min-width: 44px; min-height: 44px}
   .extra .raw {min-height: 32px}
   summary {min-height: 44px}
+}
+
+#settings-dialog {
+  width: min(302px, 100% - 22px);
+  max-height: none;
+  overflow: hidden;
+  background: #1b212b;
+  border: 1px solid #363f4e;
+  border-radius: 14px;
+  box-shadow: 0 16px 60px #0007;
+}
+#settings-dialog::backdrop {background: #070b13b8; backdrop-filter: blur(5px)}
+#preferences {display: flex; flex-direction: column; max-height: calc(100dvh - 20px); font-size: 14px}
+#preferences .layout {
+  padding: 10px 12px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #465164 transparent;
+  overscroll-behavior: contain;
+  outline: none;
+}
+#preferences section + section {margin-top: 10px}
+#preferences section > div {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  border-radius: 6px;
+  padding: 0 8px;
+  gap: 6px;
+  transition: background .12s;
+}
+@media (hover: hover) {
+  #preferences section > div:hover {background: #ffffff08}
+}
+#preferences section > div:focus-within {background: #273347}
+#preferences label[for] {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  flex: 1;
+  color: #c3cddd;
+  font-weight: 460;
+  cursor: pointer;
+}
+#preferences input {
+  margin: 0;
+  width: 113px;
+  height: 30px;
+  font-size: 15px;
+  font-weight: 570;
+  outline: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#preferences input[type=number] {appearance: textfield}
+#preferences input::-webkit-inner-spin-button {appearance: none}
+#preferences input::selection {color: white; background: #4d6c9f}
+#preferences label[for] span {margin-left: 4px; color: #9daabe; font-size: 13px; white-space: nowrap}
+#preferences input:invalid {color: #ffc494}
+#preferences footer {padding: 4px 12px 6px; gap: 0}
+#preferences footer button {padding: 0 8px; min-height: 34px; color: var(--muted); font-weight: 520}
+#preferences #reset {margin-right: auto}
+#preferences #close {color: var(--text)}
+#preferences #save {padding: 0 15px; margin-left: 5px; border-radius: 7px; background: var(--accent); color: #101a2e; font-weight: 650}
+#preferences #save:enabled:hover {background: #abc5ff; color: #101a2e}
+#preferences #save:disabled {background: #2b3546; color: #99a8be; opacity: 1}
+#preferences footer button:enabled:hover {color: white}
+#preferences #reset:disabled {visibility: hidden}
+#feedback {padding: 0 20px 6px; font-size: 13px; color: #ffc28e}
+@media (pointer: coarse) {
+  #preferences input {font-size: 16px; height: 36px}
+  #preferences section > div {min-height: 38px}
+}
+@media (max-height: 620px) {
+  #preferences section > div {min-height: 32px}
+  #preferences input {height: 30px}
+  #preferences section + section {margin-top: 7px}
 }
