@@ -253,6 +253,9 @@ class TopicViewTest(unittest.TestCase):
                     expect(lines.first).to_be_in_viewport()
                     expect(lines.last).to_contain_text("<b>lost</b> 50")
                     expect(more).to_be_hidden()
+                    self.assertEqual(entries.evaluate(
+                        "dialog => getComputedStyle(dialog, '::after').content"
+                    ), "none")
                     log_width = lines.first.evaluate("el => el.clientWidth")
                     page.keyboard.press("Escape")
                     page.route("**/entries", lambda route: route.fulfill(json={
@@ -263,11 +266,12 @@ class TopicViewTest(unittest.TestCase):
                     expect(lines).to_have_count(1)
                     expect(entries.locator("#entries-status")).to_have_text("")
                     self.assertEqual(lines.first.evaluate("el => el.clientWidth"), log_width)
-                    self.assertTrue(entries.evaluate("""dialog => {
-                        const actions = dialog.querySelector("#entries-actions");
-                        return dialog.getBoundingClientRect().right - actions.getBoundingClientRect().right
-                            > parseFloat(getComputedStyle(dialog).getPropertyValue("--rail")) + dialog.clientLeft;
-                    }"""))
+                    page.wait_for_function("""() => {
+                        const dialog = document.querySelector("#entries-dialog");
+                        const thumb = getComputedStyle(dialog, "::after");
+                        return thumb.content !== "none" && Math.round(parseFloat(thumb.height)) === dialog.clientHeight;
+                    }""", timeout=3000)
+                    expect(entries.locator("#entries-actions")).to_have_css("right", "22px")
                     page.keyboard.press("Escape")
                     expect(page.locator("#feed details[open]")).to_have_count(0)
                     rows.first.click()

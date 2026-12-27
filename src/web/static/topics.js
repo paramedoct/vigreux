@@ -157,6 +157,11 @@ function showEntries(path, title) {
   const records = document.createElement("ol");
   const active = () => journal.open && records.isConnected;
   content.replaceChildren(status, records);
+  const resize = new ResizeObserver(() => {
+    journal.classList.toggle("fits", content.scrollHeight <= content.clientHeight);
+  });
+  for (const element of [content, status, records]) resize.observe(element);
+  journal.addEventListener("close", () => resize.disconnect(), {once: true});
   copy.classList.remove("copied");
   more.hidden = true;
   error.textContent = "";
