@@ -18,6 +18,10 @@ class OllamaError(RuntimeError):
     pass
 
 
+class OllamaTimeout(OllamaError):
+    """A request exceeded its time limit."""
+
+
 @dataclass(frozen=True)
 class Ollama:
     url: str
@@ -36,9 +40,12 @@ class Ollama:
             with urlopen(request, timeout=self.timeout) as response:
                 data: object = json.load(response)
         except HTTPError as error:
-            raise OllamaError(f"Ollama {path} returned HTTP {error.code}") from error
+            failure = OllamaTimeout if error.code in (408, 504) else OllamaError
+            raise failure(f"Ollama {path} returned HTTP {error.code}") from error
         except (URLError, TimeoutError) as error:
-            raise OllamaError(f"Ollama {path} at {self.url}: {error}") from error
+            reason = error.reason if isinstance(error, URLError) else error
+            failure = OllamaTimeout if isinstance(reason, TimeoutError) else OllamaError
+            raise failure(f"Ollama {path} at {self.url}: {error}") from error
         except (ValueError, OSError) as error:
             raise OllamaError(f"Could not read Ollama {path}: {error}") from error
         if not isinstance(data, dict) or "error" in data:

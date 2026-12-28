@@ -21,10 +21,21 @@ class CompactionBatch:
     topic_id: int
     previous: str
     observations: list[dict[str, str]] = field(default_factory=list, init=False)
-    first_id: int = field(default=0, init=False)
-    last_id: int = field(default=0, init=False)
+    entries: list[tuple[int, int, str, str]] = field(default_factory=list, init=False)
 
     encoded_size: int = field(default=0, init=False)
+
+    @property
+    def last_id(self) -> int:
+        return self.entries[-1][0]
+
+    def split(self) -> tuple[CompactionBatch, CompactionBatch]:
+        middle = len(self.entries) // 2
+        left = CompactionBatch(self.topic_id, self.previous)
+        right = CompactionBatch(self.topic_id, "")
+        for i, item in enumerate(self.entries):
+            (left if i < middle else right).append(*item, bounded=False)
+        return left, right
 
     def append(
         self,
@@ -49,9 +60,7 @@ class CompactionBatch:
         ):
             return False
         self.encoded_size += size
-        if not self.observations:
-            self.first_id = entry_id
-        self.last_id = entry_id
+        self.entries.append((entry_id, timestamp, source, message))
         self.observations.append(observation)
         return True
 
@@ -64,10 +73,10 @@ class CompactionBatch:
         compaction_id = db.execute(
             """INSERT INTO compactions(topic_id,at,duration_ms,input_count,summary)
                VALUES(?,?,?,?,?)""",
-            (self.topic_id, int(time()), duration_ms, len(self.observations), summary),
+            (self.topic_id, int(time()), duration_ms, len(self.entries), summary),
         ).lastrowid
         db.execute(
             """UPDATE entries SET compaction_id=?,pending_since=NULL
                WHERE topic=? AND id BETWEEN ? AND ? AND pending_since IS NOT NULL""",
-            (compaction_id, self.topic_id, self.first_id, self.last_id),
+            (compaction_id, self.topic_id, self.entries[0][0], self.last_id),
         )

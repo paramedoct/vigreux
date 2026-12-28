@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from memory.settings import Settings
 from memory.topics import Entry, Topics
-from ollama_client import Ollama, OllamaError, Reply
+from ollama_client import Ollama, OllamaError, OllamaTimeout, Reply
 from web.monitor import Monitor
 
 
@@ -109,6 +109,23 @@ class PendingTests(unittest.TestCase):
             self.assertLessEqual(len(encoded), 3072)
             messages.extend(item["message"] for item in payload["entries"])
         self.assertEqual(messages, [item.message for item in records])
+
+    def test_split_retries_chain_summaries_across_noncontiguous_ids(self) -> None:
+        self.chat.side_effect = [
+            OllamaTimeout("timeout"),
+            Reply('{"summary":"first"}', 1),
+            Reply('{"summary":"last"}', 1),
+        ]
+        self.receive("aAbcd")
+        payload, _ = json.JSONDecoder().raw_decode(
+            self.chat.call_args.args[0][1]["content"]
+        )
+        self.assertEqual(payload["previous"], "first")
+        self.assertEqual([e["message"] for e in payload["entries"]], ["c", "d"])
+        with self.store.connect() as db:
+            rows = db.execute("SELECT compaction_id FROM entries ORDER BY id")
+            self.assertEqual([r[0] for r in rows], [1, None, 1, 2, 2])
+        self.assertEqual(self.store.cursor(), "d")
 
     def test_worker_wakes_for_summary_before_next_poll(self) -> None:
         monitor = Monitor(self.path, self.client, 0.55)

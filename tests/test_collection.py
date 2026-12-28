@@ -1,8 +1,11 @@
+import json
 import tempfile
 import unittest
 from dataclasses import asdict
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 
 from memory.journal import Entry
 from memory.settings import Settings
@@ -98,6 +101,52 @@ class CollectionTest(unittest.TestCase):
             retry.process()
         topic = self.store.insights()["topics"][0]
         self.assertEqual((topic["count"], topic["pending_entries"]), (2, 2))
+
+    def test_timeout_splits_in_order_and_preserves_committed_prefix(self) -> None:
+        self.store.enqueue([record(k) for k in "abcde"], 0)
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 5):
+            self.store.assign(self.client, 0.5, Settings())
+        requests = []
+
+        def respond(request, timeout):
+            content = json.loads(request.data)["messages"][1]["content"]
+            payload, _ = json.JSONDecoder().raw_decode(content)
+            keys = "".join(o["message"] for o in payload["entries"])
+            requests.append((keys, payload["previous"]))
+            if keys == "abcde":
+                raise URLError(TimeoutError())
+            if keys in ("cde", "c"):
+                raise TimeoutError()
+            return BytesIO(
+                json.dumps({"message": {"content": '{"summary":"first"}'}}).encode()
+            )
+
+        with (
+            patch("ollama_client.urlopen", side_effect=respond),
+            self.assertRaises(OllamaError),
+        ):
+            self.store.compact_due(self.client, Settings())
+        self.assertEqual(
+            requests, [("abcde", ""), ("ab", ""), ("cde", "first"), ("c", "first")]
+        )
+        resumed = Topics(self.path, "embed")
+        self.assertEqual(resumed.insights()["topics"][0]["pending_entries"], 3)
+        with patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)):
+            resumed.compact_due(self.client, Settings())
+        with resumed.connect() as db:
+            rows = db.execute("SELECT compaction_id FROM entries ORDER BY id")
+            self.assertEqual([r[0] for r in rows], [1, 1, 2, 2, 2])
+
+    def test_non_timeout_failure_does_not_split(self) -> None:
+        self.store.enqueue([record(k) for k in "abc"], 0)
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 3):
+            self.store.assign(self.client, 0.5, Settings())
+        with (
+            patch("ollama_client.urlopen", side_effect=[URLError("offline")]),
+            self.assertRaises(OllamaError),
+        ):
+            self.store.compact_due(self.client, Settings())
+        self.assertEqual(self.store.insights()["topics"][0]["pending_entries"], 3)
 
     def test_slow_second_summary_does_not_lock_out_collection(self) -> None:
         self.monitor.set_settings(asdict(Settings(compaction_min_entries=1)))

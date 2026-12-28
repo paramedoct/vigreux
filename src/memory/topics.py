@@ -16,7 +16,7 @@ from memory.centroids import Centroid, closest, neighbors, similarities
 from memory.compaction import sanitize_journal_summary
 from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
 from memory.settings import Settings
-from ollama_client import Ollama, OllamaError
+from ollama_client import Ollama, OllamaError, OllamaTimeout
 
 __all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
 
@@ -405,14 +405,20 @@ class Topics:
             self._finish_batch(db, client, batch, max_chars)
         return deadline
 
-    @staticmethod
     def _finish_batch(
-        db: sqlite3.Connection, client: Ollama, batch: CompactionBatch, max_chars: int
+        self, db: sqlite3.Connection, client: Ollama, batch: CompactionBatch, max_chars: int
     ) -> str:
         # The queue worker must release the writer lock before the next model
         # call. Direct processing already owns an explicit batch transaction.
         standalone = not db.in_transaction
-        summary, duration_ms = batch.compact(client, max_chars)
+        try:
+            summary, duration_ms = batch.compact(client, max_chars)
+        except OllamaTimeout:
+            if len(batch.entries) == 1:
+                raise
+            left, right = batch.split()
+            right.previous = self._finish_batch(db, client, left, max_chars)
+            return self._finish_batch(db, client, right, max_chars)
         db.execute(
             """UPDATE topics SET summary=?,summarized=max(summarized,?)
                WHERE id=?""",
