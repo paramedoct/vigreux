@@ -355,6 +355,7 @@ class Topics:
         client: Ollama,
         settings: Settings,
         on_compacting: Callable[[int], None] | None = None,
+        on_split: Callable[[bool], None] | None = None,
     ) -> float | None:
         """Flush eligible topics during idle periods and return the next deadline."""
         with self.connect() as db:
@@ -365,6 +366,7 @@ class Topics:
                 settings.compaction_max_delay,
                 settings.summary_max_chars,
                 on_compacting,
+                on_split,
             )
 
     def _compact_due(
@@ -375,6 +377,7 @@ class Topics:
         delay: int,
         max_chars: int,
         on_compacting: Callable[[int], None] | None,
+        on_split: Callable[[bool], None] | None = None,
     ) -> float | None:
         pending = db.execute(
             """SELECT topic, count(*) AS total, min(pending_since) AS oldest
@@ -401,14 +404,19 @@ class Topics:
             ).fetchall()
             for entry in entries:
                 if not batch.append(entry):
-                    previous = self._finish_batch(db, client, batch, max_chars)
+                    previous = self._finish_batch(db, client, batch, max_chars, on_split)
                     batch = CompactionBatch(topic_id, previous)
                     batch.append(entry)
-            self._finish_batch(db, client, batch, max_chars)
+            self._finish_batch(db, client, batch, max_chars, on_split)
         return deadline
 
     def _finish_batch(
-        self, db: sqlite3.Connection, client: Ollama, batch: CompactionBatch, max_chars: int
+        self,
+        db: sqlite3.Connection,
+        client: Ollama,
+        batch: CompactionBatch,
+        max_chars: int,
+        on_split: Callable[[bool], None] | None = None,
     ) -> str:
         # The queue worker must release the writer lock before the next model
         # call. Direct processing already owns an explicit batch transaction.
@@ -419,8 +427,15 @@ class Topics:
             if len(batch.entries) == 1:
                 raise
             left, right = batch.split()
-            right.previous = self._finish_batch(db, client, left, max_chars)
-            return self._finish_batch(db, client, right, max_chars)
+            # Keep nested splits inside one recovery interval.
+            if on_split:
+                on_split(True)
+            try:
+                right.previous = self._finish_batch(db, client, left, max_chars)
+                return self._finish_batch(db, client, right, max_chars)
+            finally:
+                if on_split:
+                    on_split(False)
         db.execute(
             """UPDATE topics SET summary=?,summarized=max(summarized,?)
                WHERE id=?""",

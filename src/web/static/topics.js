@@ -39,8 +39,15 @@ function connection(label, state) {
 
 function monitor(data, queued, previous) {
   const work = data.processing;
-  if (data.error) connection(data.error, "error");
-  else connection("연결됨", "ready");
+  const topic = work.topic_id ? `요약 #${work.topic_id}` : "로그 분류";
+  const reason = {
+    timeout: "응답 시간 초과",
+    unavailable: "모델 서버 연결 실패",
+    invalid_response: "모델 응답 형식 오류",
+  }[data.error] || data.error;
+  if (data.error) {
+    connection(work.retry_in != null ? `${topic} · ${reason}` : reason, "error");
+  } else connection("연결됨", "ready");
 
   renderHostMetrics(data.host_metrics);
   byId("model").textContent = displayModelName(data.model);
@@ -51,7 +58,9 @@ function monitor(data, queued, previous) {
   }
 
   let task = "대기 중";
-  if (data.error) task = "일시 중지";
+  if (work.retry_in != null) task = `${work.retry_in}초 후 재시도`;
+  else if (work.retrying === "split") task = `${topic} · 시간 초과로 분할 재시도 중`;
+  else if (work.retrying) task = `${topic} 재시도 중`;
   else if (work.topic_id) task = `요약 중 #${work.topic_id}`;
   else if (work.batch_entries) task = `처리 중 · ${entries(work.batch_entries)}`;
   byId("work").textContent = task;

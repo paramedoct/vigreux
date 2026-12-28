@@ -192,6 +192,25 @@ class TopicViewTest(unittest.TestCase):
                     page.click("#monitor")
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#embedding-model")).to_have_text("embed")
+                    states = page.evaluate("""() => {
+                        function showWork(error, processing) {
+                            monitor({error, processing, model: "chat", embedding_model: "embed",
+                                     host_metrics: {}}, [], null);
+                            const alert = document.getElementById("alert");
+                            return [alert.hidden ? "" : alert.textContent,
+                                    document.getElementById("work").textContent];
+                        }
+                        return [
+                            showWork("timeout", {topic_id: 4, retry_in: 15}),
+                            showWork("", {topic_id: 4, retrying: "split"}),
+                            showWork("", {batch_entries: 2, retrying: "retry"}),
+                        ];
+                    }""")
+                    self.assertIn("시간 초과", states[0][0])
+                    self.assertEqual(states[0][1], "15초 후 재시도")
+                    self.assertEqual(states[1][0], "")
+                    self.assertIn("분할 재시도 중", states[1][1])
+                    self.assertIn("재시도 중", states[2][1])
                     page.click("#monitor")
 
                     rows = page.locator("#feed summary .text")

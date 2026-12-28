@@ -15,7 +15,16 @@ class Reply:
 
 
 class OllamaError(RuntimeError):
-    pass
+    @property
+    def reason(self) -> str:
+        """Expose a safe cause without request data or server response text."""
+        if isinstance(self, OllamaTimeout):
+            return "timeout"
+        if isinstance(self.__cause__, HTTPError):
+            return f"HTTP {self.__cause__.code}"
+        if isinstance(self.__cause__, OSError):
+            return "unavailable"
+        return "invalid_response"
 
 
 class OllamaTimeout(OllamaError):

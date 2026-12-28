@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import asdict
+from math import ceil
 from pathlib import Path
 from threading import Event, Lock
 from time import monotonic, time
@@ -17,6 +18,7 @@ from web.metrics import host_metrics
 
 logger = logging.getLogger(__name__)
 FLUSH_INTERVAL = 30
+RETRY_DELAY = 15
 
 
 class Monitor:
@@ -36,6 +38,9 @@ class Monitor:
         )
         self._merge_score = self.options.merge_score
         self.error = ""
+        self._failed_topic_id: int | None = None
+        self.retry_at: float | None = None
+        self.retrying = ""
         self.collection_error = ""
         self.stop = Event()
         self.backlog_entries = 0
@@ -60,6 +65,15 @@ class Monitor:
 
     def _set_current_topic(self, topic_id: int) -> None:
         self.current_topic_id = topic_id
+        self.retrying = "retry" if topic_id == self._failed_topic_id else ""
+
+    def _set_split(self, active: bool) -> None:
+        self.retrying = "split" if active else ""
+        if active:
+            logger.warning(
+                "Summary timed out for topic %s, retrying in halves",
+                self.current_topic_id,
+            )
 
     def shutdown(self) -> None:
         self.stop.set()
@@ -137,6 +151,10 @@ class Monitor:
                 if self.stop.is_set():
                     break
                 options = self.options
+                if self.error:
+                    self.error = ""
+                    self.retry_at = None
+                    self.retrying = "retry" if self._failed_topic_id is None else ""
                 try:
                     if self._merge_score != options.merge_score:
                         self.store.merge_similar_topics(
@@ -147,18 +165,32 @@ class Monitor:
                     if self.current_batch:
                         self.store.assign(self.client, options.min_score, options)
                     deadline = self.store.compact_due(
-                        self.client, options, self._set_current_topic
+                        self.client, options, self._set_current_topic, self._set_split
                     )
-                    self.error = ""
+                    self.retrying = ""
+                    self._failed_topic_id = None
                     self.current_topic_id = None
                     if self.current_batch:
                         continue
                     delay = None if deadline is None else max(0.0, deadline - time())
                     self._changed.wait(delay)
                 except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
-                    self.error = type(error).__name__
-                    logger.warning("Topic processing paused: %s", self.error)
-                    self.stop.wait(15)
+                    self.retrying = ""
+                    self.error = (
+                        error.reason
+                        if isinstance(error, OllamaError)
+                        else type(error).__name__
+                    )
+                    self._failed_topic_id = self.current_topic_id
+                    self.retry_at = monotonic() + RETRY_DELAY
+                    logger.warning(
+                        "Processing paused (topic=%s, batch=%s, reason=%s), retry in %ss",
+                        self.current_topic_id,
+                        self.current_batch,
+                        self.error,
+                        RETRY_DELAY,
+                    )
+                    self.stop.wait(RETRY_DELAY)
                 finally:
                     self.current_batch = 0
                     self.current_topic_id = None
@@ -166,6 +198,8 @@ class Monitor:
     def snapshot(self) -> dict[str, object]:
         insights, checked, queued = self.store.snapshot()
         options = self.options
+        metrics = host_metrics(int(monotonic() // 2))
+        retry_at = self.retry_at
         return {
             **insights,
             "error": self.collection_error
@@ -180,8 +214,12 @@ class Monitor:
             "defaults": asdict(self.defaults),
             "model": self.client.chat_model,
             "embedding_model": self.client.embedding_model,
-            "host_metrics": host_metrics(int(monotonic() // 2)),
+            "host_metrics": metrics,
             "processing": {
+                "retry_in": None
+                if retry_at is None
+                else max(0, ceil(retry_at - monotonic())),
+                "retrying": self.retrying,
                 "batch_entries": self.current_batch,
                 "topic_id": self.current_topic_id,
                 "consolidation_remaining": self.backlog_entries + queued,

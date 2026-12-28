@@ -5,12 +5,12 @@ from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 from memory.journal import Entry
 from memory.settings import Settings
 from memory.topics import Topics
-from ollama_client import Ollama, OllamaError, Reply
+from ollama_client import Ollama, OllamaError, OllamaTimeout, Reply
 from web.monitor import Monitor
 
 
@@ -147,6 +147,98 @@ class CollectionTest(unittest.TestCase):
         ):
             self.store.compact_due(self.client, Settings())
         self.assertEqual(self.store.insights()["topics"][0]["pending_entries"], 3)
+
+    def test_waiting_then_retrying_does_not_keep_stale_error(self) -> None:
+        self.store.enqueue([record("a")], 0)
+        snapshots = []
+
+        def wait(seconds):
+            snapshots.append(self.monitor.snapshot())
+            if len(snapshots) > 1:
+                self.monitor.shutdown()
+
+        def respond(request, timeout):
+            if not snapshots:
+                raise HTTPError(request.full_url, 503, "private response", None, None)
+            snapshots.append(self.monitor.snapshot())
+            return BytesIO(b'{"embeddings":[[1,0]]}')
+
+        with (
+            patch("ollama_client.urlopen", side_effect=respond),
+            patch.object(self.monitor.stop, "wait", side_effect=wait),
+            patch.object(
+                self.monitor._changed,
+                "wait",
+                side_effect=lambda _: self.monitor.shutdown(),
+            ),
+            patch.object(Ollama, "chat", return_value=Reply('{"summary":"ok"}', 1)),
+            self.assertLogs("web.monitor", level="WARNING") as logs,
+        ):
+            self.monitor.process()
+        waiting, retry = snapshots
+        self.assertEqual(waiting["error"], "HTTP 503")
+        self.assertEqual(waiting["processing"]["retry_in"], 15)
+        self.assertIn("HTTP 503", logs.output[0])
+        self.assertNotIn("private response", str(logs.output) + str(waiting))
+        self.assertEqual(retry["error"], "")
+        self.assertIsNone(retry["processing"]["retry_in"])
+        self.assertEqual(retry["processing"]["retrying"], "retry")
+        self.assertEqual(self.monitor.snapshot()["processing"]["retrying"], "")
+
+    def test_split_retries_are_visible_only_during_recovery(self) -> None:
+        self.store.enqueue([record("a"), record("b")], 0)
+        states = []
+
+        def chat(*args, **kwargs):
+            snapshot = self.monitor.snapshot()
+            states.append(snapshot["processing"].get("retrying"))
+            if len(states) == 1:
+                raise OllamaTimeout("timed out")
+            return Reply('{"summary":"ok"}', 1)
+
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 2),
+            patch.object(Ollama, "chat", side_effect=chat),
+            self.assertLogs("web.monitor", level="WARNING"),
+            patch.object(
+                self.monitor._changed,
+                "wait",
+                side_effect=lambda _: self.monitor.shutdown(),
+            ),
+        ):
+            self.monitor.process()
+        self.assertEqual(states, ["", "split", "split"])
+        self.assertEqual(self.monitor.snapshot()["processing"]["retrying"], "")
+
+    def test_summary_retry_ends_before_the_next_topic(self) -> None:
+        self.store.enqueue([record("a"), record("b")], 0)
+        states = []
+
+        def chat(*args, **kwargs):
+            snapshot = self.monitor.snapshot()
+            states.append(snapshot["processing"]["retrying"])
+            if len(states) == 1:
+                raise OllamaTimeout("timed out")
+            return Reply('{"summary":"ok"}', 1)
+
+        def wait(seconds):
+            snapshot = self.monitor.snapshot()
+            self.assertEqual(snapshot["error"], "timeout")
+            self.assertEqual(snapshot["processing"]["topic_id"], 1)
+
+        with (
+            patch.object(Ollama, "embed_many", return_value=[(1, 0), (0, 1)]),
+            patch.object(Ollama, "chat", side_effect=chat),
+            patch.object(self.monitor.stop, "wait", side_effect=wait),
+            patch.object(
+                self.monitor._changed,
+                "wait",
+                side_effect=lambda _: self.monitor.shutdown(),
+            ),
+            self.assertLogs("web.monitor", level="WARNING"),
+        ):
+            self.monitor.process()
+        self.assertEqual(states, ["", "retry", ""])
 
     def test_slow_second_summary_does_not_lock_out_collection(self) -> None:
         self.monitor.set_settings(asdict(Settings(compaction_min_entries=1)))
