@@ -59,10 +59,13 @@ def sanitize_journal_summary(text: str) -> str:
     return text
 
 
+Observation = dict[str, str | int]
+
+
 def compact_journal(
     client: Ollama,
     previous: str,
-    observations: list[dict[str, str]],
+    observations: list[Observation],
     max_chars: int = Settings.summary_max_chars,
 ) -> str:
     payload = json.dumps(

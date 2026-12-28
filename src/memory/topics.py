@@ -395,16 +395,15 @@ class Topics:
             ).fetchone()[0]
             batch = CompactionBatch(topic_id, previous)
             entries = db.execute(
-                """SELECT id,timestamp,source,message FROM entries
+                """SELECT id,timestamp,boot,source,message FROM entries
                    WHERE topic=? AND pending_since IS NOT NULL ORDER BY id""",
                 (topic_id,),
             ).fetchall()
             for entry in entries:
-                item = (entry["id"], entry["timestamp"], entry["source"], entry["message"])
-                if not batch.append(*item):
+                if not batch.append(entry):
                     previous = self._finish_batch(db, client, batch, max_chars)
                     batch = CompactionBatch(topic_id, previous)
-                    batch.append(*item)
+                    batch.append(entry)
             self._finish_batch(db, client, batch, max_chars)
         return deadline
 
@@ -535,13 +534,11 @@ class Topics:
                 return False
             batch = CompactionBatch(topic["id"], topic["summary"])
             for row in db.execute(
-                """SELECT id,timestamp,source,message FROM entries
+                """SELECT id,timestamp,boot,source,message FROM entries
                    WHERE topic=? AND pending_since=0 ORDER BY id LIMIT 32""",
                 (topic["id"],),
             ):
-                batch.append(
-                    row["id"], row["timestamp"], row["source"], row["message"], bounded=False
-                )
+                batch.append(row, bounded=False)
                 if batch.encoded_size >= 3000:
                     break
         summary, duration_ms = batch.compact(client, summary_max_chars)

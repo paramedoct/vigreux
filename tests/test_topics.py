@@ -277,7 +277,7 @@ class TopicTest(unittest.TestCase):
                 )
 
     def test_legacy_summary_includes_the_entry_crossing_the_byte_limit(self) -> None:
-        entries = [Entry(str(i), i, "boot", "wifi", "x" * 500) for i in range(7)]
+        entries = [Entry(str(i), i, "boot", "wifi", str(i) * 500) for i in range(7)]
         self.store.enqueue(entries)
         with (
             patch.object(Ollama, "embed_many", return_value=[(1, 0)] * len(entries)),

@@ -127,6 +127,63 @@ class PendingTests(unittest.TestCase):
             self.assertEqual([r[0] for r in rows], [1, None, 1, 2, 2])
         self.assertEqual(self.store.cursor(), "d")
 
+    def test_repeat_runs_keep_time_range_boundaries_and_original_records(self) -> None:
+        records = [
+            Entry(str(i), i * 1_000_000, "boot", "kernel", "retry") for i in range(100)
+        ] + [
+            Entry("a", 100_000_000, "boot", "kernel", "ok"),
+            Entry("b", 101_000_000, "boot", "kernel", "retry"),
+            Entry("c", 102_000_000, "boot", "wifi", "retry"),
+            Entry("d", 103_000_000, "next", "wifi", "retry"),
+        ]
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * len(records)):
+            self.store.process_entries(self.client, records, 0.5)
+        history = self.store.insights()["compactions"]
+        self.assertEqual([item["input_count"] for item in history], [104])
+        payload, _ = json.JSONDecoder().raw_decode(
+            self.chat.call_args.args[0][1]["content"]
+        )
+        observations = payload["entries"]
+        self.assertEqual(
+            observations[0],
+            {
+                "time": "1970-01-01T00:00:00+00:00",
+                "last_time": "1970-01-01T00:01:39+00:00",
+                "count": 100,
+                "source": "kernel",
+                "message": "retry",
+            },
+        )
+        self.assertEqual(
+            [o["message"] for o in observations[1:]], ["ok", "retry", "retry", "retry"]
+        )
+        with self.store.connect() as db:
+            rows = db.execute(
+                "SELECT cursor FROM entries WHERE compaction_id=1 ORDER BY id"
+            )
+            self.assertEqual([r[0] for r in rows], [r.cursor for r in records])
+
+    def test_timeout_rebuilds_counts_when_split_inside_repeat_run(self) -> None:
+        self.chat.side_effect = [
+            OllamaTimeout("timeout"),
+            Reply('{"summary":"first"}', 1),
+            Reply('{"summary":"last"}', 1),
+        ]
+        records = [
+            Entry(str(i), i, "boot", "wifi", "lost" if i < 5 else "up")
+            for i in range(6)
+        ]
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 6):
+            self.store.process_entries(self.client, records, 0.5)
+        counts = []
+        for call in self.chat.call_args_list:
+            payload, _ = json.JSONDecoder().raw_decode(call.args[0][1]["content"])
+            counts.append([o.get("count", 1) for o in payload["entries"]])
+        self.assertEqual(counts, [[5, 1], [3], [2, 1]])
+        self.assertEqual(
+            [r["input_count"] for r in self.store.insights()["compactions"]], [3, 3]
+        )
+
     def test_worker_wakes_for_summary_before_next_poll(self) -> None:
         monitor = Monitor(self.path, self.client, 0.55)
         monitor.set_settings(

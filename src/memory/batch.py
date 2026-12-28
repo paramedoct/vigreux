@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, time
 
-from memory.compaction import compact_journal
+from memory.compaction import Observation, compact_journal
 from ollama_client import Ollama
 
 # Boot logs averaged ~0.44 tokens/byte. Leave room for the prior summary
@@ -20,48 +20,60 @@ OBSERVATION_BYTES = 3072
 class CompactionBatch:
     topic_id: int
     previous: str
-    observations: list[dict[str, str]] = field(default_factory=list, init=False)
-    entries: list[tuple[int, int, str, str]] = field(default_factory=list, init=False)
+    observations: list[Observation] = field(default_factory=list, init=False)
+    entries: list[sqlite3.Row] = field(default_factory=list, init=False)
 
     encoded_size: int = field(default=0, init=False)
 
     @property
     def last_id(self) -> int:
-        return self.entries[-1][0]
+        return int(self.entries[-1]["id"])
 
     def split(self) -> tuple[CompactionBatch, CompactionBatch]:
         middle = len(self.entries) // 2
         left = CompactionBatch(self.topic_id, self.previous)
         right = CompactionBatch(self.topic_id, "")
         for i, item in enumerate(self.entries):
-            (left if i < middle else right).append(*item, bounded=False)
+            (left if i < middle else right).append(item, bounded=False)
         return left, right
 
-    def append(
-        self,
-        entry_id: int,
-        timestamp: int,
-        source: str,
-        message: str,
-        *,
-        bounded: bool = True,
-    ) -> bool:
-        observation = {
-            "time": datetime.fromtimestamp(timestamp / 1e6, timezone.utc).isoformat(),
-            "source": source,
-            "message": message,
-        }
-        # Two bytes for array brackets on the first item, then comma and space.
-        size = len(json.dumps(observation, ensure_ascii=False).encode()) + 2
-        if (
-            bounded
-            and self.observations
-            and self.encoded_size + size > OBSERVATION_BYTES
-        ):
+    def append(self, row: sqlite3.Row, *, bounded: bool = True) -> bool:
+        when = datetime.fromtimestamp(row["timestamp"] / 1e6, timezone.utc).isoformat()
+        repeated = bool(self.entries) and all(
+            self.entries[-1][key] == row[key] for key in ("boot", "source", "message")
+        )
+        observation: Observation
+        if repeated:
+            last = self.observations[-1]
+            observation = {
+                **last,
+                "last_time": when,
+                "count": int(last.get("count", 1)) + 1,
+            }
+        else:
+            observation = {
+                "time": when,
+                "source": row["source"],
+                "message": row["message"],
+            }
+
+        # Replacing a run changes only its encoded size. Other observations
+        # contribute two bytes for the array brackets or the comma and space.
+        size = self.encoded_size + len(
+            json.dumps(observation, ensure_ascii=False).encode()
+        )
+        if repeated:
+            size -= len(json.dumps(last, ensure_ascii=False).encode())
+        else:
+            size += 2
+        if bounded and self.entries and size > OBSERVATION_BYTES:
             return False
-        self.encoded_size += size
-        self.entries.append((entry_id, timestamp, source, message))
-        self.observations.append(observation)
+        self.encoded_size = size
+        self.entries.append(row)
+        if repeated:
+            self.observations[-1] = observation
+        else:
+            self.observations.append(observation)
         return True
 
     def compact(self, client: Ollama, max_chars: int) -> tuple[str, float]:
@@ -78,5 +90,5 @@ class CompactionBatch:
         db.execute(
             """UPDATE entries SET compaction_id=?,pending_since=NULL
                WHERE topic=? AND id BETWEEN ? AND ? AND pending_since IS NOT NULL""",
-            (compaction_id, self.topic_id, self.entries[0][0], self.last_id),
+            (compaction_id, self.topic_id, self.entries[0]["id"], self.last_id),
         )
