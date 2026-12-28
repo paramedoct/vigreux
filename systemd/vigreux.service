@@ -4,6 +4,7 @@ Wants=ollama.service
 After=ollama.service
 
 [Service]
+Slice=system-vigreux.slice
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
