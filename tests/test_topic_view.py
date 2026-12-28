@@ -145,6 +145,7 @@ class TopicViewTest(unittest.TestCase):
                 patch.object(Ollama, "embed_many", side_effect=[[(1, 0)] * 51, [(0, 1)]]),
                 patch.object(Ollama, "chat", side_effect=[
                     Reply('{"summary":"Offline"}', 1),
+                    Reply('{"summary":"Offline"}', 1),
                     Reply(json.dumps({"summary": disk_summary}), 1),
                 ]),
             ):
@@ -291,7 +292,8 @@ class TopicViewTest(unittest.TestCase):
                     detail = page.locator("details[open] .extra")
                     expect(detail).to_contain_text("Low space")
                     expect(detail).to_contain_text("Offline")
-                    detail.locator("h3 button").click()
+                    expect(detail.locator("h3 button")).to_have_count(2)
+                    detail.locator("h3 button").first.click()
                     expect(entries).to_contain_text("<b>lost</b> 50")
                     entries.locator(".close").click()
 

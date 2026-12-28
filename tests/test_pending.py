@@ -84,8 +84,31 @@ class PendingTests(unittest.TestCase):
     def test_large_inputs_are_compacted_in_order_without_loss(self) -> None:
         self.receive("abcdefg", 8192)
         sizes = [item["input_count"] for item in self.store.insights()["compactions"]]
-        self.assertEqual(sizes, [1, 3, 3])
+        self.assertEqual(sizes, [1] * 7)
+        messages = [
+            json.JSONDecoder().raw_decode(call.args[0][1]["content"])[0]["entries"][0][
+                "message"
+            ]
+            for call in self.chat.call_args_list
+        ]
+        self.assertEqual(messages, [c * 8192 for c in "abcdefg"])
         self.assertEqual(self.store.insights()["topics"][0]["pending_entries"], 0)
+
+    def test_boot_burst_bounds_encoded_observations_before_adding_next(self) -> None:
+        records = [
+            Entry(str(i), i, "boot", "kernel", f"{i}: " + "\u2603" * 145 + '"' * 20)
+            for i in range(100)
+        ]
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 100):
+            self.store.process_entries(self.client, records, 0.5)
+        messages = []
+        for call in self.chat.call_args_list:
+            payload, _ = json.JSONDecoder().raw_decode(call.args[0][1]["content"])
+            self.assertEqual(payload["previous"], "done" if messages else "")
+            encoded = json.dumps(payload["entries"], ensure_ascii=False).encode()
+            self.assertLessEqual(len(encoded), 3072)
+            messages.extend(item["message"] for item in payload["entries"])
+        self.assertEqual(messages, [item.message for item in records])
 
     def test_worker_wakes_for_summary_before_next_poll(self) -> None:
         monitor = Monitor(self.path, self.client, 0.55)

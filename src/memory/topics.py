@@ -391,22 +391,17 @@ class Topics:
                 "SELECT summary FROM topics WHERE id=?", (topic_id,)
             ).fetchone()[0]
             batch = CompactionBatch(topic_id, previous)
-            size = 0
             entries = db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic=? AND pending_since IS NOT NULL ORDER BY id""",
                 (topic_id,),
             ).fetchall()
             for entry in entries:
-                # Large journal limits must not turn into one unbounded model call.
-                if size >= 24000:
+                item = (entry["id"], entry["timestamp"], entry["source"], entry["message"])
+                if not batch.append(*item):
                     previous = self._finish_batch(db, client, batch, max_chars)
                     batch = CompactionBatch(topic_id, previous)
-                    size = 0
-                observation = batch.append(
-                    entry["id"], entry["timestamp"], entry["source"], entry["message"]
-                )
-                size += len(json.dumps(observation, ensure_ascii=False).encode())
+                    batch.append(*item)
             self._finish_batch(db, client, batch, max_chars)
         return deadline
 
@@ -530,17 +525,15 @@ class Topics:
             if topic is None:
                 return False
             batch = CompactionBatch(topic["id"], topic["summary"])
-            size = 0
             for row in db.execute(
                 """SELECT id,timestamp,source,message FROM entries
                    WHERE topic=? AND pending_since=0 ORDER BY id LIMIT 32""",
                 (topic["id"],),
             ):
-                observation = batch.append(
-                    row["id"], row["timestamp"], row["source"], row["message"]
+                batch.append(
+                    row["id"], row["timestamp"], row["source"], row["message"], bounded=False
                 )
-                size += len(str(observation).encode())
-                if size >= 3000:
+                if batch.encoded_size >= 3000:
                     break
         summary, duration_ms = batch.compact(client, summary_max_chars)
         with self.connect() as db:
