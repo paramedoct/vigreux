@@ -36,13 +36,26 @@ all:
 	install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(service)" "$(unit_path)"
 	# CPUQuota is relative to one CPU. Share half the host across both services.
 	cpus=$$(getconf _NPROCESSORS_ONLN)
-	sed "s/@QUOTA@/$$((cpus * 50))/" "$(ROOT_DIR)/systemd/$(slice).in" > "$$build_dir/$(slice)"
+	printf '%s\n' \
+		'[Unit]' \
+		'Description=Shared CPU budget for vigreux and Ollama' \
+		'StopWhenUnneeded=yes' \
+		'' \
+		'[Slice]' \
+		"CPUQuota=$$((cpus * 50))%" \
+		'CPUQuotaPeriodSec=20ms' \
+		> "$$build_dir/$(slice)"
 	printf '[Service]\nSlice=%s\n' "$(slice)" > "$$build_dir/ollama.conf"
 	install -D -m 0644 -- "$$build_dir/$(slice)" "$(unit_dir)/$(slice)"
 	install -D -m 0644 -- "$$build_dir/ollama.conf" "$(ollama_dropin)"
 	systemctl daemon-reload
-	if ! cmp -s -- "$(ROOT_DIR)/systemd/$(journal_conf)" "$(journal_path)"; then
-		install -D -m 0644 -- "$(ROOT_DIR)/systemd/$(journal_conf)" "$(journal_path)"
+	printf '%s\n' \
+		'[Journal]' \
+		'Storage=volatile' \
+		'RuntimeMaxUse=64M' \
+		> "$$build_dir/$(journal_conf)"
+	if ! cmp -s -- "$$build_dir/$(journal_conf)" "$(journal_path)"; then
+		install -D -m 0644 -- "$$build_dir/$(journal_conf)" "$(journal_path)"
 		systemctl restart systemd-journald.service
 	fi
 	systemctl enable $(service)

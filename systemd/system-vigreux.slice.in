@@ -1,7 +1,0 @@
-[Unit]
-Description=Shared CPU budget for vigreux and Ollama
-StopWhenUnneeded=yes
-
-[Slice]
-CPUQuota=@QUOTA@%
-CPUQuotaPeriodSec=20ms
