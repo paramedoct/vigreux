@@ -18,7 +18,10 @@ const stamp = new Intl.DateTimeFormat("ko-KR", {
 const duration = ms => Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}초` : "–";
 const topics = new Map();
 let oldest = false;
-let lastContent;
+let lastContent, lastQueue, refreshTimer, through;
+let hasMore = false;
+let loading = false;
+let requestNumber = 0;
 let saved;
 let defaults;
 let saving = false;
@@ -324,9 +327,8 @@ function row(topic, open) {
   meta.append(` · 요약 ${topic.compactions}회 · ${recent}`);
   if (topic.related.length) {
     append(extra, "h3", "유사 토픽");
-    for (const match of topic.related.slice(0, 5)) {
-      const other = topics.get(match.id);
-      append(extra, "p", `#${match.id} · ${match.score.toFixed(4)}　${other?.summary || ""}`);
+    for (const match of topic.related) {
+      append(extra, "p", `#${match.id} · ${match.score.toFixed(4)}　${match.summary || ""}`);
     }
   }
   for (const entry of topic.history) {
@@ -345,23 +347,22 @@ function renderQueue(queued) {
   queue.replaceChildren();
   for (const topic of queued) {
     const button = append(queue, "button", `#${topic.id} · 대기 ${entries(topic.pending_entries)} · ${topic.summary || "첫 요약 대기 중"}`);
-    button.onclick = () => {
-      if (query.value) clearSearch();
-      const row = byId("feed").querySelector(`details[data-id="${topic.id}"]`);
-      row.open = true;
-      row.querySelector("summary").focus();
+    button.onclick = async () => {
+      if (query.value || !topics.has(topic.id)) {
+        query.value = "";
+        byId("clear").hidden = true;
+        await resetFeed(topic.day);
+      }
+      const item = byId("feed").querySelector(`details[data-id="${topic.id}"]`);
+      if (!item) return;
+      item.open = true;
+      item.querySelector("summary").focus();
     };
   }
   queue.hidden = !queue.childElementCount;
 }
 
-function render() {
-  const all = Array.from(topics.values());
-  const count = all.reduce((sum, t) => sum + t.count, 0);
-  byId("total").textContent = `토픽 ${all.length}개 · 로그 ${count.toLocaleString()}건`;
-  const term = query.value.trim().toLowerCase();
-  const visible = all.filter(t => `${t.summary} #${t.id} ${t.count}`.toLowerCase().includes(term));
-  if (oldest) visible.reverse();
+function render(visible, more) {
   const open = new Set(Array.from(document.querySelectorAll("details[open]"), item => item.dataset.id));
   const focus = document.activeElement.closest("details")?.dataset.id;
   const groups = new Map();
@@ -373,12 +374,16 @@ function render() {
     if (!groups.has(label)) {
       const group = document.createElement("div");
       group.className = "group";
-      if (groups.size) append(group, "h2", label);
+      if (more || groups.size) append(group, "h2", label);
       groups.set(label, group);
     }
     const item = row(topic, open.has(String(topic.id)));
     groups.get(label).append(item);
     if (item.dataset.id === focus) focused = item;
+  }
+  if (more) {
+    byId("feed").append(...groups.values());
+    return;
   }
   const label = groups.keys().next().value || "";
   const weekday = label.indexOf("(");
@@ -387,31 +392,75 @@ function render() {
   byId("feed").replaceChildren(...groups.values());
   focused?.querySelector("summary").focus({preventScroll: true});
   byId("status").hidden = visible.length > 0;
-  byId("status").textContent = term ? "검색 결과가 없습니다." : "수집된 로그가 없습니다.";
+  byId("status").textContent = query.value.trim() ? "검색 결과가 없습니다." : "수집된 로그가 없습니다.";
 }
 
-async function refresh() {
+function resetFeed(end = null) {
+  through = end;
+  hasMore = false;
+  return refresh();
+}
+
+function loadIfNeeded() {
+  if (loading || !hasMore) return;
+  const bottom = byId("feed").getBoundingClientRect().bottom;
+  if (bottom <= innerHeight + (scrollY > 0 ? 24 : 1)) refresh(true);
+}
+
+async function refresh(more = false) {
+  clearTimeout(refreshTimer);
+  const request = ++requestNumber;
+  loading = true;
+  const params = new URLSearchParams({tz: day.resolvedOptions().timeZone});
+  if (oldest) params.set("order", "oldest");
+  if (query.value.trim()) params.set("q", query.value.trim());
+  if (through) params.set(more ? "after" : "through", through);
   try {
     const previous = saved;
-    const data = await requestJSON("/api/topics");
-    const queued = data.topics.filter(topic => topic.pending);
-    monitor(data, queued, previous);
-    const content = JSON.stringify([data.topics, data.compactions]);
+    const data = await requestJSON(`/api/topics?${params}`);
+    if (request !== requestNumber) return;
+    monitor(data, data.pending_topics, previous);
+    byId("total").textContent = `토픽 ${data.total_topics}개 · 로그 ${data.total_entries.toLocaleString()}건`;
+    const queue = JSON.stringify(data.pending_topics);
+    if (queue !== lastQueue) {
+      renderQueue(data.pending_topics);
+      lastQueue = queue;
+    }
+    through = data.through || through;
+    hasMore = data.has_more;
+    if (!more) topics.clear();
+    const page = data.topics.filter(topic => !topics.has(topic.id));
+    for (const topic of page) {
+      topic.history = [];
+      topics.set(topic.id, topic);
+    }
+    for (const topic of page) {
+      for (const match of topic.related) {
+        match.summary = data.related_summaries[match.id] ?? topics.get(match.id)?.summary;
+      }
+    }
+    for (const entry of data.compactions) topics.get(entry.topic_id)?.history.push(entry);
+    const content = JSON.stringify([query.value.trim(), ...topics.values()]);
     if (content !== lastContent) {
-      topics.clear();
-      for (const topic of data.topics) topics.set(topic.id, {...topic, history: []});
-      for (const entry of data.compactions) topics.get(entry.topic_id)?.history.push(entry);
-      renderQueue(queued);
-      render();
+      render(page, more);
       lastContent = content;
     }
+    requestAnimationFrame(loadIfNeeded);
   } catch {
+    if (request !== requestNumber) return;
     for (const value of document.querySelectorAll("dd, .vitals b")) value.textContent = "–";
     connection("연결 끊김", "error");
   } finally {
-    setTimeout(refresh, 3000);
+    if (request === requestNumber) {
+      loading = false;
+      refreshTimer = setTimeout(refresh, 3000);
+    }
   }
 }
+
+window.addEventListener("scroll", loadIfNeeded);
+window.addEventListener("resize", loadIfNeeded);
+new ResizeObserver(loadIfNeeded).observe(document.body);
 
 byId("monitor").onclick = () => {
   const metrics = byId("metrics");
@@ -425,11 +474,11 @@ sort.onclick = () => {
   sort.title = oldest ? "오래된순 · 최신순으로 변경" : latestTitle;
   sort.setAttribute("aria-label", sort.title);
   sort.classList.toggle("reverse", oldest);
-  render();
+  resetFeed();
 };
 function updateSearch() {
   byId("clear").hidden = !query.value;
-  render();
+  resetFeed();
 }
 function clearSearch() {
   query.value = "";

@@ -122,6 +122,122 @@ class TopicViewTest(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
+    def test_topic_pages_follow_local_midnight_and_skip_empty_dates(self) -> None:
+        client = Ollama("http://localhost", "chat", "embed")
+        with tempfile.TemporaryDirectory() as directory:
+            monitor = Monitor(Path(directory) / "journal.db", client, 0.5)
+            with monitor.store.connect() as db:
+                db.executemany(
+                    "INSERT INTO topics(vector_sum,count,updated,summary) VALUES('[1]',2,?,?)",
+                    [
+                        (0, "old"),
+                        (226_799_999_999, "before midnight"),
+                        (226_800_000_000, "midnight"),
+                        (226_800_000_000, "latest"),
+                    ],
+                )
+            with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
+                def get(params: str, status: int = 200) -> dict:
+                    connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        connection.request("GET", "/api/topics?tz=Asia%2FSeoul" + params)
+                        server.handle_request()
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, status)
+                        return json.loads(response.read())
+                    finally:
+                        connection.close()
+
+                first = get("")
+                self.assertEqual([t["id"] for t in first["topics"]], [4, 3])
+                self.assertEqual(first["total_topics"], 4)
+                self.assertEqual(first["total_entries"], 8)
+                self.assertEqual(first["through"], "1970-01-04")
+                self.assertTrue(first["has_more"])
+                second = get("&after=1970-01-04")
+                self.assertEqual([t["id"] for t in second["topics"]], [2])
+                self.assertEqual(second["through"], "1970-01-03")
+                last = get("&after=1970-01-03")
+                self.assertEqual([t["id"] for t in last["topics"]], [1])
+                self.assertFalse(last["has_more"])
+                refresh = get("&through=1970-01-03")
+                self.assertEqual([t["id"] for t in refresh["topics"]], [4, 3, 2])
+                self.assertEqual(get("&q=missing")["topics"], [])
+                # A topic can move out of the loaded range on a new entry.
+                with monitor.store.connect() as db:
+                    db.execute("UPDATE topics SET updated=300000000000 WHERE id=1")
+                moved = get("&order=oldest&through=1970-01-01")
+                self.assertEqual([t["id"] for t in moved["topics"]], [2])
+                self.assertEqual(moved["through"], "1970-01-03")
+                get("&after=invalid", 400)
+                get("&after=1970-01-04&through=1970-01-03", 400)
+
+    def test_feed_loads_days_on_scroll_and_fills_the_viewport(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ModuleNotFoundError:
+            self.skipTest("Install Playwright and Chromium for browser tests")
+
+        client = Ollama("http://localhost", "chat", "embed")
+        with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
+            monitor = Monitor(Path(directory) / "journal.db", client, 0.5)
+            with monitor.store.connect() as db:
+                db.executemany(
+                    "INSERT INTO topics(vector_sum,count,updated,summary) VALUES('[1]',1,?,?)",
+                    [(0, "oldest"), (86_400_000_000, "middle")]
+                    + [(259_200_000_000, f"latest {i}") for i in range(12)],
+                )
+                db.execute(
+                    """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,pending_since)
+                       VALUES('a',0,'boot','source','message',1,1)"""
+                )
+            with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    browser = playwright.chromium.launch()
+                    page = browser.new_page(timezone_id="UTC", viewport={"width": 1024, "height": 400})
+                    page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    groups = page.locator("#feed .group")
+                    rows = page.locator("#feed details")
+                    expect(rows).to_have_count(12)
+                    expect(groups).to_have_count(1)
+                    expect(page.locator("#total")).to_contain_text("14")
+                    rows.first.locator("summary").click()
+                    expect(rows.first.locator(".extra")).to_contain_text("oldest")
+                    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    expect(groups).to_have_count(2)
+                    expect(rows.last.locator("summary")).to_contain_text("middle")
+                    with monitor.store.connect() as db:
+                        db.execute("UPDATE topics SET summary='updated' WHERE id=2")
+                    expect(rows.last.locator("summary")).to_contain_text("updated", timeout=6500)
+                    expect(rows).to_have_count(13)
+                    expect(rows.first.locator(".extra")).to_be_visible()
+                    query = page.get_by_role("searchbox")
+                    query.fill("OLDEST")
+                    expect(rows).to_have_count(1)
+                    expect(rows.first).to_contain_text("oldest")
+                    page.click("#monitor")
+                    page.click("#consolidation-queue button")
+                    expect(query).to_have_value("")
+                    expect(rows).to_have_count(14)
+                    expect(rows.last.locator("summary")).to_be_focused()
+                    page.click("#monitor")
+                    page.click("#sort")
+                    expect(rows.first.locator("summary")).to_contain_text("oldest")
+                    expect(rows.first.locator(".extra")).to_be_visible()
+                    rows.first.locator("summary").click()
+                    expect(groups).to_have_count(3)
+                    page.click("#sort")
+                    expect(groups).to_have_count(1)
+                    page.set_viewport_size({"width": 1024, "height": 1000})
+                    expect(groups).to_have_count(3)
+                    expect(rows).to_have_count(14)
+                    browser.close()
+                finally:
+                    server.shutdown()
+                    thread.join()
+
     def test_dashboard(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright
@@ -340,7 +456,7 @@ class TopicViewTest(unittest.TestCase):
                     page.fill("#batch_size", "64")
                     page.fill("#poll_interval", "7")
                     page.fill("#summary_max_chars", "350")
-                    with page.expect_response("**/api/topics", timeout=6000):
+                    with page.expect_response("**/api/topics?*", timeout=6000):
                         pass
                     expect(page.locator("#minimum")).to_have_value("0.8")
                     with page.expect_response("**/api/recall/settings") as saved:

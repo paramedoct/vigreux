@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock, local
 from time import time
+from typing import TypedDict
 
 from memory.batch import CompactionBatch
 from memory.centroids import Centroid, closest, neighbors, similarities
@@ -21,7 +22,21 @@ from ollama_client import Ollama, OllamaError, OllamaTimeout
 __all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
 
 
-_Insights = dict[str, list[dict[str, object]]]
+class Topic(TypedDict):
+    id: int
+    summary: str
+    count: int
+    updated: int
+    pending: bool
+    pending_entries: int
+    compactions: int
+    last_compacted_at: int | None
+    related: list[dict[str, float]]
+
+
+class Insights(TypedDict):
+    topics: list[Topic]
+    compactions: list[dict[str, object]]
 
 
 def _document_input(model: str, text: str) -> str:
@@ -602,7 +617,7 @@ class Topics:
             "before": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
-    def insights(self, *, compaction_limit: int = 12) -> _Insights:
+    def insights(self, *, compaction_limit: int = 12) -> Insights:
         insights, _, _ = self.snapshot(compaction_limit=compaction_limit)
         return insights
 
@@ -619,8 +634,8 @@ class Topics:
             return self._neighbors
 
     def snapshot(
-        self, *, compaction_limit: int = 12
-    ) -> tuple[_Insights, int | None, int]:
+        self, *, compaction_limit: int = 12, related_limit: int | None = None
+    ) -> tuple[Insights, int | None, int]:
         """Read topics, compactions and collector progress at one point in time."""
         if compaction_limit < 1:
             raise ValueError("compaction_limit must be positive")
@@ -651,7 +666,7 @@ class Topics:
             ).fetchall()
 
         related = self._related_topics(rows)
-        topics = [
+        topics: list[Topic] = [
             {
                 "id": row["id"],
                 "summary": sanitize_journal_summary(row["summary"]),
@@ -661,11 +676,13 @@ class Topics:
                 "pending_entries": row["pending_entries"],
                 "compactions": row["compactions"],
                 "last_compacted_at": row["last_compacted_at"],
-                "related": [match.copy() for match in related[row["id"]]],
+                "related": [
+                    match.copy() for match in related[row["id"]][:related_limit]
+                ],
             }
             for row in rows
         ]
-        insights = {
+        insights: Insights = {
             "topics": topics,
             "compactions": [
                 {**dict(row), "summary": sanitize_journal_summary(row["summary"])}

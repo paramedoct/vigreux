@@ -14,6 +14,7 @@ from memory.journal import Entry, read_batch
 from memory.settings import Settings, load_settings, save_settings
 from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
+from web.feed import TopicFeed
 from web.metrics import host_metrics
 
 logger = logging.getLogger(__name__)
@@ -195,13 +196,15 @@ class Monitor:
                     self.current_batch = 0
                     self.current_topic_id = None
 
-    def snapshot(self) -> dict[str, object]:
-        insights, checked, queued = self.store.snapshot()
+    def snapshot(self, feed: TopicFeed | None = None) -> dict[str, object]:
+        insights, checked, queued = self.store.snapshot(
+            related_limit=5 if feed else None
+        )
         options = self.options
         metrics = host_metrics(int(monotonic() // 2))
         retry_at = self.retry_at
         return {
-            **insights,
+            **(feed.select(insights) if feed else insights),
             "error": self.collection_error
             or self.error
             or (

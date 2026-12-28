@@ -12,6 +12,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from ollama_client import Ollama
+from web.feed import TopicFeed
 from web.monitor import Monitor
 from web.server import ASSETS, STATIC, BaseHandler, BaseServer
 
@@ -41,7 +42,13 @@ class TopicHandler(BaseHandler):
             name, mime = STATIC[path]
             self._send(200, mime, (ASSETS / name).read_bytes())
         elif path == "/api/topics":
-            self._json(200, self.server.monitor.snapshot())
+            params = parse_qs(url.query, keep_blank_values=True)
+            try:
+                feed = TopicFeed(params) if "tz" in params else None
+            except (ValueError, KeyError):
+                self._json(400, {"error": "Invalid topic request."})
+                return
+            self._json(200, self.server.monitor.snapshot(feed))
         elif match := re.fullmatch(
             r"/api/(topics|compactions)/([1-9][0-9]{0,18})/entries", path
         ):
