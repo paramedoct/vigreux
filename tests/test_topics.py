@@ -464,6 +464,34 @@ class TopicTest(unittest.TestCase):
         self.assertEqual(row["count"], 3)
         self.assertEqual(row["summary"], "older newer")
 
+    def test_neighbors_reused_until_vectors_or_membership_change(self) -> None:
+        from memory.centroids import neighbors
+
+        with self.store.connect() as db:
+            db.executemany(
+                "INSERT INTO topics(vector_sum,count,updated) VALUES(?,1,1)",
+                [("[1,0]",), ("[0,1]",)],
+            )
+        other = Topics(self.store.path, "embed")
+        with patch("memory.topics.neighbors", wraps=neighbors) as compute:
+            first = self.store.insights()["topics"]
+            self.assertEqual(first[0]["related"], [{"id": 1, "score": 0}])
+            first[0]["related"][0]["score"] = -1
+            with other.connect() as db:
+                db.execute("UPDATE topics SET summary='new',updated=2 WHERE id=1")
+            changed = self.store.insights()["topics"]
+            self.assertEqual(changed[0]["summary"], "new")
+            self.assertEqual(changed[1]["related"], [{"id": 1, "score": 0}])
+            self.assertEqual(compute.call_count, 1)
+            with other.connect() as db:
+                db.execute("UPDATE topics SET vector_sum='[3,4]' WHERE id=2")
+            self.assertEqual(
+                self.store.insights()["topics"][0]["related"], [{"id": 2, "score": 0.6}]
+            )
+            self.assertEqual(other.merge_similar_topics(0.5), 1)
+            self.assertEqual(self.store.insights()["topics"][0]["related"], [])
+            self.assertEqual(compute.call_count, 3)
+
     def test_neighbors_skip_zero_vectors_and_break_ties_by_id(self) -> None:
         with self.store.connect() as db:
             db.executemany(

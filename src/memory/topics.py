@@ -8,7 +8,7 @@ import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from threading import local
+from threading import Lock, local
 from time import time
 
 from memory.batch import CompactionBatch
@@ -85,6 +85,9 @@ class Topics:
         self.model = model
         self._checked: int | None = None
         self._worker = local()
+        self._neighbor_lock = Lock()
+        self._neighbor_vectors: dict[int, str] = {}
+        self._neighbors: dict[int, list[dict[str, float]]] = {}
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -591,6 +594,18 @@ class Topics:
         insights, _, _ = self.snapshot(compaction_limit=compaction_limit)
         return insights
 
+    def _related_topics(
+        self, rows: list[sqlite3.Row]
+    ) -> dict[int, list[dict[str, float]]]:
+        # Compare the stored vectors before parsing them. This also catches
+        # changes by other connections without invalidating on summary writes.
+        vectors = {row["id"]: row["vector_sum"] for row in rows}
+        with self._neighbor_lock:
+            if vectors != self._neighbor_vectors:
+                self._neighbors = neighbors(_centroids(rows))
+                self._neighbor_vectors = vectors
+            return self._neighbors
+
     def snapshot(
         self, *, compaction_limit: int = 12
     ) -> tuple[_Insights, int | None, int]:
@@ -623,7 +638,7 @@ class Topics:
                 (compaction_limit,),
             ).fetchall()
 
-        related = neighbors(_centroids(rows))
+        related = self._related_topics(rows)
         topics = [
             {
                 "id": row["id"],
@@ -634,7 +649,7 @@ class Topics:
                 "pending_entries": row["pending_entries"],
                 "compactions": row["compactions"],
                 "last_compacted_at": row["last_compacted_at"],
-                "related": related[row["id"]],
+                "related": [match.copy() for match in related[row["id"]]],
             }
             for row in rows
         ]
