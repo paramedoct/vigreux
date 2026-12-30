@@ -8,10 +8,17 @@ config_prepare() {
   mkdir -p -- "$AED_HOME"
 }
 
+config_require() {
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+    echo "Cannot read $1. Run ./checkpoint to save the current configuration." >&2
+    return 2
+  fi
+}
+
 config_load() {
   local file line key value seen_timezone=0 seen_timeout=0 seen_optional=':'
   file=$1
-  [ -f "$file" ] && [ -r "$file" ] || { echo "Cannot read $file. Run ./checkpoint to save the current configuration." >&2; return 2; }
+  config_require "$file" || return 2
   HOSTNAME='' CONNECTION_UUID='' DHCP='' ADDRESS='' SUBNET_MASK='' GATEWAY='' DNS=''
   JOURNAL_STORAGE='' JOURNAL_SYSTEM_MAX_USE='' JOURNAL_SYSTEM_KEEP_FREE='' JOURNAL_MAX_RETENTION_SEC=''
   while IFS= read -r line || [ -n "$line" ]; do
