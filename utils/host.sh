@@ -10,10 +10,10 @@ host_name_require() {
 }
 
 host_name_validate() {
-  local pattern='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+  local pattern='^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$'
   [ -n "$HOSTNAME" ] || return 0
   if [ "${#HOSTNAME}" -gt 64 ] || ! [[ "$HOSTNAME" =~ $pattern ]]; then
-    echo 'HOSTNAME must be lowercase DNS labels, up to 64 characters.' >&2; return 2
+    echo 'HOSTNAME must consist of DNS labels, up to 64 characters.' >&2; return 2
   fi
 }
 

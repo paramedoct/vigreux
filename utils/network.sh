@@ -196,7 +196,15 @@ network_prefix_mask() {
 
 network_collect_recipe() {
   local index selected='' preferred='' count=0 address
-  network_require || return 2
+  DHCP=on ADDRESS='' SUBNET_MASK='' GATEWAY='' DNS=auto
+  if ! command -v nmcli >/dev/null; then
+    if [ -n "$CONNECTION_UUID" ]; then
+      echo "Cannot refresh $CONNECTION_UUID without nmcli." >&2
+      return 2
+    fi
+    echo "Network settings skipped (nmcli not installed)." >&2
+    return 0
+  fi
   network_collect || return 2
   for ((index = 0; index < NETWORK_COUNT; index++)); do
     [ "${NETWORK_ACTIVE[index]}" = yes ] || continue
@@ -204,9 +212,11 @@ network_collect_recipe() {
     selected=$index
     if [ "${NETWORK_UUIDS[index]}" = "$CONNECTION_UUID" ]; then preferred=$index; fi
   done
-  DHCP=on ADDRESS='' SUBNET_MASK='' GATEWAY='' DNS=auto
   if [ "$count" -eq 0 ]; then
-    CONNECTION_UUID=''
+    if [ -n "$CONNECTION_UUID" ]; then
+      echo "Cannot refresh $CONNECTION_UUID without an active connection." >&2
+      return 2
+    fi
     return 0
   fi
   if [ -n "$preferred" ]; then
