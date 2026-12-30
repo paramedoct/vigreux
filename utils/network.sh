@@ -183,3 +183,62 @@ network_status() {
     fi
   done
 }
+
+network_prefix_mask() {
+  local prefix=$1 mask
+  [[ $prefix =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || {
+    echo "Invalid IPv4 prefix: $prefix" >&2; return 2;
+  }
+  mask=$((0xffffffff << (32 - prefix)))
+  printf '%d.%d.%d.%d\n' "$((mask >> 24 & 255))" "$((mask >> 16 & 255))" \
+    "$((mask >> 8 & 255))" "$((mask & 255))"
+}
+
+network_collect_recipe() {
+  local index selected='' preferred='' count=0 address
+  network_require || return 2
+  network_collect || return 2
+  for ((index = 0; index < NETWORK_COUNT; index++)); do
+    [ "${NETWORK_ACTIVE[index]}" = yes ] || continue
+    count=$((count + 1))
+    selected=$index
+    if [ "${NETWORK_UUIDS[index]}" = "$CONNECTION_UUID" ]; then preferred=$index; fi
+  done
+  DHCP=on ADDRESS='' SUBNET_MASK='' GATEWAY='' DNS=auto
+  if [ "$count" -eq 0 ]; then
+    CONNECTION_UUID=''
+    return 0
+  fi
+  if [ -n "$preferred" ]; then
+    selected=$preferred
+  elif [ "$count" -gt 1 ]; then
+    echo 'Multiple active connections. Set CONNECTION_UUID in aed.conf or activate only one connection.' >&2
+    return 2
+  fi
+
+  CONNECTION_UUID=${NETWORK_UUIDS[selected]}
+  address=${NETWORK_ADDRESSES[selected]}
+  case "${NETWORK_METHODS[selected]}" in
+    auto)
+      if [ -n "$address${NETWORK_GATEWAYS[selected]}" ]; then
+        echo 'Cannot save DHCP with static address or gateway overrides.' >&2
+        return 2
+      fi
+      ;;
+    manual)
+      DHCP=off
+      ADDRESS=${address%/*}
+      SUBNET_MASK=$(network_prefix_mask "${address##*/}") || return 2
+      GATEWAY=${NETWORK_GATEWAYS[selected]:-none}
+      ;;
+    *) echo "Unsupported IPv4 method: ${NETWORK_METHODS[selected]}" >&2; return 2 ;;
+  esac
+  DNS=${NETWORK_DNS[selected]//$'\n'/,}
+  DNS=${DNS// /}
+  if [ "$DHCP" = on ] && [ "${NETWORK_IGNORE_AUTO_DNS[selected]}" = no ]; then
+    [ -z "$DNS" ] || { echo 'Cannot save mixed automatic and manual DNS.' >&2; return 2; }
+    DNS=auto
+  else
+    DNS=${DNS:-none}
+  fi
+}

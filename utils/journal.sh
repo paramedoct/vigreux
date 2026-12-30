@@ -92,3 +92,24 @@ journal_status() {
   journalctl --list-boots --no-pager || result=2
   return "$result"
 }
+
+journal_collect_recipe() {
+  local config line section='' pattern='^([a-zA-Z]+)[[:space:]]*=[[:space:]]*(.*)$'
+  JOURNAL_STORAGE='' JOURNAL_SYSTEM_MAX_USE='' JOURNAL_SYSTEM_KEEP_FREE='' JOURNAL_MAX_RETENTION_SEC=''
+  config=$(systemd-analyze cat-config systemd/journald.conf) || return 2
+  while read -r line; do
+    case "$line" in
+      '['*']') section=$line; continue ;;
+    esac
+    [ "$section" = '[Journal]' ] && [[ $line =~ $pattern ]] || continue
+    case "${BASH_REMATCH[1]}" in
+      Storage) JOURNAL_STORAGE=${BASH_REMATCH[2]} ;;
+      SystemMaxUse) JOURNAL_SYSTEM_MAX_USE=${BASH_REMATCH[2]} ;;
+      SystemKeepFree) JOURNAL_SYSTEM_KEEP_FREE=${BASH_REMATCH[2]} ;;
+      MaxRetentionSec) JOURNAL_MAX_RETENTION_SEC=${BASH_REMATCH[2]} ;;
+    esac
+  done <<< "$config"
+  if [ -n "$JOURNAL_SYSTEM_MAX_USE$JOURNAL_SYSTEM_KEEP_FREE$JOURNAL_MAX_RETENTION_SEC" ]; then
+    JOURNAL_STORAGE=${JOURNAL_STORAGE:-auto}
+  fi
+}

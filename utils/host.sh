@@ -43,11 +43,9 @@ host_status() {
 host_apply_recipe() {
   host_available || return 0
   config_load "$1" || return 2
-  host_name_validate || return 2
+  host_recipe_validate || return 2
   if [ -n "$HOSTNAME" ]; then host_name_require || return 2; fi
   time_require || return 2
-  network_recipe_validate || return 2
-  journal_recipe_validate || return 2
   journal_preflight || return 2
   if [ -n "$CONNECTION_UUID" ]; then network_require || return 2; fi
   if [ "$EUID" -ne 0 ]; then
@@ -60,4 +58,18 @@ host_apply_recipe() {
   network_apply_recipe || return 1
   journal_apply_recipe || return 1
   time_apply_recipe
+}
+
+host_collect_recipe() {
+  host_name_require || return 2
+  HOSTNAME=$(hostnamectl --static) || return 2
+  time_collect_recipe || return 2
+  network_collect_recipe || return 2
+  journal_collect_recipe
+}
+
+host_recipe_validate() {
+  host_name_validate || return 2
+  network_recipe_validate || return 2
+  journal_recipe_validate
 }

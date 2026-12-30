@@ -130,3 +130,7 @@ time_apply_recipe() {
   time_status || result=1
   return "$result"
 }
+
+time_collect_recipe() {
+  TIMEZONE=$(timedatectl show --property=Timezone --value) || return 2
+}
