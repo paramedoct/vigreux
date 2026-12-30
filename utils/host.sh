@@ -42,7 +42,7 @@ host_status() {
 
 host_apply_recipe() {
   host_available || return 0
-  config_load "$ROOT_DIR/aed.conf" || return 2
+  config_load "$1" || return 2
   host_name_validate || return 2
   if [ -n "$HOSTNAME" ]; then host_name_require || return 2; fi
   time_require || return 2
@@ -52,7 +52,7 @@ host_apply_recipe() {
   if [ -n "$CONNECTION_UUID" ]; then network_require || return 2; fi
   if [ "$EUID" -ne 0 ]; then
     command -v sudo >/dev/null || { echo 'Missing command: sudo' >&2; return 2; }
-    sudo -- "$ROOT_DIR/run" --system
+    sudo -- "$ROOT_DIR/run" --system "$1"
     return "$?"
   fi
   time_preflight || return 2

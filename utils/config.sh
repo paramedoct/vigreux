@@ -1,7 +1,17 @@
+config_paths() {
+  AED_HOME=${AED_HOME:-"$HOME/.config/aed"}
+  AED_CONFIG_FILE=$AED_HOME/aed.conf
+}
+
+config_prepare() {
+  config_paths
+  mkdir -p -- "$AED_HOME"
+}
+
 config_load() {
   local file line key value seen_timezone=0 seen_timeout=0 seen_optional=':'
   file=$1
-  [ -r "$file" ] || { echo "Cannot read configuration: $file" >&2; return 2; }
+  [ -f "$file" ] && [ -r "$file" ] || { echo "Cannot read $file. Run ./checkpoint to save the current configuration." >&2; return 2; }
   HOSTNAME='' CONNECTION_UUID='' DHCP='' ADDRESS='' SUBNET_MASK='' GATEWAY='' DNS=''
   JOURNAL_STORAGE='' JOURNAL_SYSTEM_MAX_USE='' JOURNAL_SYSTEM_KEEP_FREE='' JOURNAL_MAX_RETENTION_SEC=''
   while IFS= read -r line || [ -n "$line" ]; do

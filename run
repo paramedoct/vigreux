@@ -14,12 +14,14 @@ source_modules \
 
 main() {
   local result=0
-  if [ "$#" -eq 1 ] && [ "$1" = --system ] && [ "$EUID" -eq 0 ]; then
-    host_apply_recipe
+  if [ "$#" -eq 2 ] && [ "$1" = --system ] && [ "$EUID" -eq 0 ]; then
+    host_apply_recipe "$2"
     return "$?"
   fi
   [ "$#" -eq 0 ] || { echo 'Usage: ./run' >&2; return 2; }
-  host_apply_recipe || result=$?
+  config_paths
+  host_apply_recipe "$AED_CONFIG_FILE" || result=$?
+  [ "$result" -ne 2 ] || return 2
   docker_apply_recipe || result=$?
   return "$result"
 }
