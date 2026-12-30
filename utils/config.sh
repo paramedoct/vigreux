@@ -1,6 +1,6 @@
 config_paths() {
   AED_HOME=${AED_HOME:-"$HOME/.config/aed"}
-  AED_CONFIG_FILE=$AED_HOME/aed.conf
+  AED_CONFIG_FILE=$AED_HOME/config
 }
 
 config_prepare() {

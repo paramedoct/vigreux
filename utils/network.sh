@@ -42,13 +42,13 @@ network_mask_prefix() {
 network_recipe_validate() {
   local server rest
   case "$CONNECTION_UUID" in
-    *[!a-fA-F0-9-]*) echo 'Set a valid CONNECTION_UUID in aed.conf.' >&2; return 2 ;;
+    *[!a-fA-F0-9-]*) echo 'Set a valid CONNECTION_UUID in the configuration file.' >&2; return 2 ;;
   esac
   case "$DHCP" in on|off) ;; *) echo 'DHCP must be on or off.' >&2; return 2 ;; esac
   if [ -z "$CONNECTION_UUID" ]; then
     [ "$DHCP" = on ] && [ -z "$ADDRESS" ] && [ -z "$SUBNET_MASK" ] && \
       [ -z "$GATEWAY" ] && [ "$DNS" = auto ] || {
-        echo 'Set CONNECTION_UUID for network settings in aed.conf.' >&2; return 2;
+        echo 'Set CONNECTION_UUID for network settings in the configuration file.' >&2; return 2;
       }
     return 0
   fi
@@ -222,7 +222,7 @@ network_collect_recipe() {
   if [ -n "$preferred" ]; then
     selected=$preferred
   elif [ "$count" -gt 1 ]; then
-    echo 'Multiple active connections. Set CONNECTION_UUID in aed.conf or activate only one connection.' >&2
+    echo 'Multiple active connections. Set CONNECTION_UUID in the configuration file or activate only one connection.' >&2
     return 2
   fi
 

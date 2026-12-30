@@ -15,7 +15,7 @@ journal_recipe_validate() {
     '')
       [ -z "$JOURNAL_SYSTEM_MAX_USE" ] && [ -z "$JOURNAL_SYSTEM_KEEP_FREE" ] && \
         [ -z "$JOURNAL_MAX_RETENTION_SEC" ] || {
-        echo 'Set JOURNAL_STORAGE for journal settings in aed.conf.' >&2; return 2;
+        echo 'Set JOURNAL_STORAGE for journal settings in the configuration file.' >&2; return 2;
       }
       return 0
       ;;

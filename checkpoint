@@ -24,7 +24,7 @@ main() {
   host_collect_recipe
   host_recipe_validate
 
-  temporary=$(mktemp "$AED_HOME/.aed.conf.XXXXXX")
+  temporary=$(mktemp "$AED_HOME/.config.XXXXXX")
   trap 'rm -f -- "$temporary"' EXIT
   config_write >"$temporary"
   config_load "$temporary"
