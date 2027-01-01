@@ -93,3 +93,20 @@ class DiagnosisTest(unittest.TestCase):
                 self.assertEqual(
                     diagnose(self.client, self.loop, records, self.status), "unknown"
                 )
+
+    def test_fresh_failure_summary_not_displaced_by_related_topics(self) -> None:
+        self.populate()
+        with self.store.connect() as db:
+            for i in range(3):
+                db.execute(
+                    "INSERT INTO topics(id,vector_sum,count,updated,summary) VALUES(?, '[]',1,0,?)",
+                    (i + 3, f"app-{i}"),
+                )
+                db.execute(
+                    """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,compaction_id)
+                            VALUES(?,1,?,'worker','anything',?,1)""",
+                    (f"app{i}", "a" * 32, i + 3),
+                )
+        records = evidence(self.path, self.loop, ["app0", "app1", "app2"])
+        assert records
+        self.assertIn("Three failures", records.summaries)
