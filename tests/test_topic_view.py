@@ -316,7 +316,10 @@ class TopicViewTest(unittest.TestCase):
                     )
                     page.click("#monitor")
                     expect(page.locator("#pmic-power")).to_have_text("3.60 W")
+                    expect(page.locator("#pmic-average")).to_have_text("3.60 W")
                     expect(page.locator("#pmic-energy")).to_have_text("0.005 Wh")
+                    expect(page.locator("#service-uptime")).to_contain_text("00:00:")
+                    self.assertEqual(page.evaluate("formatUptime(93784)"), "1일 02:03:04")
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#embedding-model")).to_have_text("embed")
                     states = page.evaluate("""() => {
