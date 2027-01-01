@@ -125,25 +125,11 @@ class Topics:
                     id INTEGER PRIMARY KEY, cursor TEXT UNIQUE NOT NULL,
                     timestamp INTEGER NOT NULL, boot TEXT NOT NULL,
                     source TEXT NOT NULL, message TEXT NOT NULL,
-                    topic INTEGER REFERENCES topics(id), score REAL, threshold REAL, vector BLOB
+                    topic INTEGER REFERENCES topics(id), score REAL, threshold REAL, vector BLOB,
+                    compaction_id INTEGER REFERENCES compactions(id), pending_since REAL
                 );
                 CREATE INDEX IF NOT EXISTS topic_entries ON entries(topic, id);
             """)
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(entries)")}
-            if "compaction_id" not in columns:
-                db.execute(
-                    "ALTER TABLE entries ADD COLUMN compaction_id INTEGER REFERENCES compactions(id)"
-                )
-            # NULL means complete or unassigned. Zero marks work from the
-            # legacy pipeline, which must finish before normal collection.
-            if "pending_since" not in columns:
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("ALTER TABLE entries ADD COLUMN pending_since REAL")
-                db.execute(
-                    """UPDATE entries SET pending_since=0 WHERE id IN (
-                       SELECT e.id FROM topics t JOIN entries e
-                       ON e.topic=t.id AND e.id>t.summarized)"""
-                )
             db.execute(
                 """CREATE INDEX IF NOT EXISTS pending_topic_entries
                    ON entries(topic, id) WHERE pending_since IS NOT NULL"""
@@ -196,26 +182,6 @@ class Topics:
                     "SELECT count(*) FROM entries WHERE topic IS NULL"
                 ).fetchone()[0]
             )
-
-    def migrate_legacy(
-        self,
-        client: Ollama,
-        threshold: float,
-        summary_max_chars: int = Settings.summary_max_chars,
-    ) -> int:
-        """Finish only the outstanding work from the staged pipeline."""
-        with self.connect() as db:
-            count: int = db.execute(
-                """SELECT (SELECT count(*) FROM entries WHERE topic IS NULL)
-                          + (SELECT count(*) FROM entries WHERE pending_since=0)"""
-            ).fetchone()[0]
-        if not count:
-            return 0
-        while self.assign(client, threshold):
-            pass
-        while self.summarize(client, summary_max_chars):
-            pass
-        return count
 
     @staticmethod
     def _merge_summary(left: str, right: str, max_chars: int) -> str:

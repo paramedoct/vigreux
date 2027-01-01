@@ -43,7 +43,6 @@ class PendingTests(unittest.TestCase):
         self.clock.return_value = 110
         self.receive("bA")
         self.store = Topics(self.path, "embed")
-        self.assertEqual(self.store.migrate_legacy(self.client, 0.5), 0)
         self.assertEqual(self.store.compact_due(self.client, self.settings), 130)
         self.chat.assert_not_called()
         self.clock.return_value = 130

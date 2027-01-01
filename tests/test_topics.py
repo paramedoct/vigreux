@@ -246,7 +246,9 @@ class TopicTest(unittest.TestCase):
         ):
             self.store.process_entries(self.client, entries, diagonal)
             legacy.enqueue(entries)
-            legacy.migrate_legacy(self.client, diagonal)
+            legacy.assign(self.client, diagonal)
+            while legacy.summarize(self.client):
+                pass
 
         self.assertEqual(embed.call_count, 2)
         self.assertEqual(embed.call_args_list[0], embed.call_args_list[1])
@@ -266,7 +268,9 @@ class TopicTest(unittest.TestCase):
             patch.object(Ollama, "embed_many", return_value=[(1, 0)] * len(entries)),
             patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)),
         ):
-            self.store.migrate_legacy(self.client, 0.5)
+            self.store.assign(self.client, 0.5)
+            while self.store.summarize(self.client):
+                pass
         batches = self.store.insights()["compactions"]
         self.assertEqual([batch["input_count"] for batch in batches], [1, 6])
 
@@ -356,7 +360,7 @@ class TopicTest(unittest.TestCase):
                 "system ready",
             )
         restarted = Topics(self.store.path, "embed")
-        self.assertEqual(restarted.migrate_legacy(self.client, 0.5), 0)
+        self.assertEqual(restarted.queued(), 0)
         self.assertEqual(restarted.process_entries(self.client, entries, 0.5), 0)
         topic = restarted.insights()["topics"][0]
         self.assertEqual(topic["pending_entries"], 0)
@@ -365,18 +369,20 @@ class TopicTest(unittest.TestCase):
         with restarted.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 2)
 
-    def test_legacy_migration_keeps_completed_entries(self) -> None:
+    def test_restarting_keeps_completed_entries(self) -> None:
         self.store.enqueue([Entry("a", 1, "boot", "wifi", "disconnected")])
         with (
             patch.object(Ollama, "embed_many", return_value=[(1, 0)]),
             patch.object(Ollama, "chat", return_value=Reply('{"summary":"offline"}', 1)),
         ):
-            self.assertEqual(self.store.migrate_legacy(self.client, 0.5), 1)
+            self.store.assign(self.client, 0.5)
+            self.assertTrue(self.store.summarize(self.client))
+        self.store = Topics(self.store.path, "embed")
         with self.store.connect() as db:
             row = db.execute("SELECT message,topic FROM entries").fetchone()
             self.assertIsNotNone(row)
             self.assertEqual(tuple(row), ("disconnected", 1))
-        self.assertEqual(self.store.migrate_legacy(self.client, 0.5), 0)
+        self.assertFalse(self.store.summarize(self.client))
 
     def test_overlapping_batches_keep_distinct_cursors_for_repeated_messages(self) -> None:
         first = Entry("a", 1, "boot", "wifi", "retry")
