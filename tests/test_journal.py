@@ -5,13 +5,16 @@ from unittest.mock import patch
 from memory.journal import BATCH_SIZE, pending_count, read, read_batch
 
 
-def journal_line(cursor: str, source: str = "kernel") -> bytes:
+def journal_line(
+    cursor: str, source: str = "kernel", priority: str = "5"
+) -> bytes:
     return json.dumps(
         {
             "__CURSOR": cursor,
             "__REALTIME_TIMESTAMP": "123",
             "_BOOT_ID": "boot",
             "SYSLOG_IDENTIFIER": source,
+            "PRIORITY": priority,
             "MESSAGE": "online",
         }
     ).encode()
@@ -37,14 +40,38 @@ class JournalTest(unittest.TestCase):
             warning.assert_not_called()
         self.process.kill.assert_not_called()
 
-    def test_all_journal_queries_select_notice_and_more_severe_levels(self) -> None:
+    def test_all_journal_queries_select_info_and_more_severe_levels(self) -> None:
         self.process.stdout = []
         read(None)
         pending_count("start")
         read_batch("start")
         self.assertEqual(self.popen.call_count, 3)
         for call in self.popen.call_args_list:
-            self.assertIn("--priority=5", call.args[0])
+            self.assertIn("--priority=6", call.args[0])
+            fields = next(a for a in call.args[0] if a.startswith("--output-fields="))
+            self.assertIn("PRIORITY", fields.split("=")[1].split(","))
+
+    def test_only_exact_source_names_exclude_info_from_reads_and_counts(self) -> None:
+        self.process.stdout = [
+            journal_line("start"),
+            journal_line("a", "ollama", "6"),
+            journal_line("b", "kernel", "6"),
+            journal_line("c", "systemd", "6"),
+            journal_line("d", "systemd-logind", "6"),
+            journal_line("e", "systemd-journald", "6"),
+            journal_line("f", "sshd", "6"),
+            journal_line("g", "systemd", "5"),
+            journal_line("h", "kernel", "3"),
+            journal_line("i", "ollama", "5"),
+            journal_line("j", "ollama", "6"),
+            journal_line("k", "systemd", "6").replace(b"SYSLOG_IDENTIFIER", b"_COMM"),
+        ]
+        expected = list("defghi")
+        self.assertEqual([item.cursor for item in read("start")], expected)
+        self.assertEqual(pending_count("start"), len(expected))
+        batch, pending = read_batch("start", 2)
+        self.assertEqual([item.cursor for item in batch], expected[:2])
+        self.assertEqual(pending, len(expected))
 
     def test_batch_and_backlog_use_one_journal_stream(self) -> None:
         self.process.stdout = [

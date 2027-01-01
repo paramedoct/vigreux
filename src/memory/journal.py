@@ -26,6 +26,7 @@ class Entry:
 # Keep journal batches below the model context budget while avoiding excessive
 # one-topic compaction calls for a large backlog.
 BATCH_SIZE = Settings.batch_size
+INFO_EXCLUDED_SOURCES = frozenset({"ollama", "kernel", "systemd"})
 
 
 def redact(message: str, limit: int = Settings.message_max_chars) -> str:
@@ -39,18 +40,22 @@ def redact(message: str, limit: int = Settings.message_max_chars) -> str:
     return message.split("[sensitive]", 1)[0][:limit].strip()
 
 
-def entry(line: bytes, message_max_chars: int = Settings.message_max_chars) -> Entry:
+def entry(
+    line: bytes, message_max_chars: int = Settings.message_max_chars
+) -> Entry | None:
     row = json.loads(line)
     cursor = row["__CURSOR"]
     if not isinstance(cursor, str) or not cursor:
         raise ValueError("Missing journal cursor")
-    source = row.get("SYSLOG_IDENTIFIER") or row.get("_COMM")
+    source = str(row.get("SYSLOG_IDENTIFIER") or row.get("_COMM") or "system")[:128]
+    if row.get("PRIORITY") == "6" and source in INFO_EXCLUDED_SOURCES:
+        return None
     message = row.get("MESSAGE")
     return Entry(
         cursor,
         int(row["__REALTIME_TIMESTAMP"]),
         str(row["_BOOT_ID"]),
-        str(source or "system")[:128],
+        source,
         redact(
             message if isinstance(message, str) else "[binary or unavailable]",
             message_max_chars,
@@ -66,10 +71,10 @@ def _journal_entries(
     command = [
         "/usr/bin/journalctl",
         "--system",
-        "--priority=5",
+        "--priority=6",
         "--no-pager",
         "--output=json",
-        "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
+        "--output-fields=PRIORITY,SYSLOG_IDENTIFIER,_COMM,MESSAGE",
         "--cursor=" + cursor if cursor else "--since=1 hour ago",
     ]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
@@ -77,6 +82,8 @@ def _journal_entries(
         try:
             for line in process.stdout:
                 item = entry(line, message_max_chars)
+                if item is None:
+                    continue
                 if cursor:
                     # journalctl includes the starting record when it still exists.
                     matched = item.cursor == cursor
@@ -105,7 +112,7 @@ def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
 
 
 def pending_count(cursor: str | None) -> int:
-    """Count journal entries at notice level or higher after a cursor."""
+    """Count journal entries eligible for collection after a cursor."""
     return sum(1 for _ in _journal_entries(cursor, "count"))
 
 
