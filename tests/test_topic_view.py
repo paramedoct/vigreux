@@ -258,6 +258,8 @@ class TopicViewTest(unittest.TestCase):
         ):
             database = Path(directory) / "journal.db"
             monitor = Monitor(database, client, 0.5)
+            monitor.energy.record(0, 3.6)
+            monitor.energy.record(5, 3.6)
             wifi = [
                 Entry(str(i), i * 1_000_000, "boot", "wifi", f"<b>lost</b> {i}")
                 for i in range(51)
@@ -313,6 +315,8 @@ class TopicViewTest(unittest.TestCase):
                         ["pending", "host-ram", "host-sd", "host-temp", "host-pmic"],
                     )
                     page.click("#monitor")
+                    expect(page.locator("#pmic-power")).to_have_text("3.60 W")
+                    expect(page.locator("#pmic-energy")).to_have_text("0.005 Wh")
                     expect(page.locator("#model")).to_have_text("chat")
                     expect(page.locator("#embedding-model")).to_have_text("embed")
                     states = page.evaluate("""() => {

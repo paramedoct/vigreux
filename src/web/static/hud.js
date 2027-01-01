@@ -16,6 +16,15 @@ function renderHostMetrics(metrics) {
   renderCapacity("host-sd", metrics?.sd_used_bytes, metrics?.sd_total_bytes);
   byId("host-temp").textContent = temperature(metrics?.cpu_temp_c);
   byId("host-pmic").textContent = temperature(metrics?.pmic_temp_c);
+  const watts = metrics?.pmic_power_w;
+  const wh = metrics?.pmic_energy_wh;
+  byId("pmic-power").textContent = Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "–";
+  let energy = "–";
+  if (Number.isFinite(wh)) {
+    energy = wh >= 1000 ? `${(wh / 1000).toFixed(3)} kWh` : `${wh.toFixed(3)} Wh`;
+    if (metrics.pmic_energy_partial) energy += " (일부 누락)";
+  }
+  byId("pmic-energy").textContent = energy;
 }
 
 function displayModelName(name) {
