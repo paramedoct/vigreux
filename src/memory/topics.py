@@ -15,11 +15,11 @@ from typing import TypedDict
 from memory.batch import CompactionBatch
 from memory.centroids import Centroid, closest, neighbors, similarities
 from memory.compaction import sanitize_journal_summary
-from memory.journal import BATCH_SIZE, IGNORED_SOURCES, Entry
+from memory.journal import BATCH_SIZE, Entry
 from memory.settings import Settings
 from ollama_client import Ollama, OllamaError, OllamaTimeout
 
-__all__ = ["BATCH_SIZE", "IGNORED_SOURCES", "Entry", "Topics"]
+__all__ = ["BATCH_SIZE", "Entry", "Topics"]
 
 
 class Topic(TypedDict):
@@ -474,25 +474,6 @@ class Topics:
                 ],
             )
             db.execute("UPDATE progress SET cursor=?", (entries[-1].cursor,))
-
-    def prune_sources(self, sources: Iterable[str] = IGNORED_SOURCES) -> int:
-        """Remove self-generated logs and rebuild topic assignments once."""
-        values = tuple(dict.fromkeys(sources))
-        if not values:
-            return 0
-        placeholders = ",".join("?" for _ in values)
-        with self.connect() as db:
-            removed = db.execute(
-                f"DELETE FROM entries WHERE source IN ({placeholders})", values
-            ).rowcount
-            if not removed:
-                return 0
-            db.execute("DELETE FROM topics")
-            db.execute(
-                """UPDATE entries SET topic=NULL,score=NULL,threshold=NULL,vector=NULL,
-                                      compaction_id=NULL,pending_since=NULL"""
-            )
-        return removed
 
     def sanitize_summaries(self) -> None:
         with self.connect() as db:

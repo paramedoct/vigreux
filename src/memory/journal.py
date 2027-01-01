@@ -26,7 +26,6 @@ class Entry:
 # Keep journal batches below the model context budget while avoiding excessive
 # one-topic compaction calls for a large backlog.
 BATCH_SIZE = Settings.batch_size
-IGNORED_SOURCES = frozenset({"ollama"})
 
 
 def redact(message: str, limit: int = Settings.message_max_chars) -> str:
@@ -67,6 +66,7 @@ def _journal_entries(
     command = [
         "/usr/bin/journalctl",
         "--system",
+        "--priority=5",
         "--no-pager",
         "--output=json",
         "--output-fields=SYSLOG_IDENTIFIER,_COMM,MESSAGE",
@@ -77,8 +77,6 @@ def _journal_entries(
         try:
             for line in process.stdout:
                 item = entry(line, message_max_chars)
-                if item.source in IGNORED_SOURCES:
-                    continue
                 if cursor:
                     # journalctl includes the starting record when it still exists.
                     matched = item.cursor == cursor
@@ -87,7 +85,7 @@ def _journal_entries(
                         continue
                     if operation == "read":
                         print(
-                            "Journal cursor unavailable; possible gap in coverage",
+                            "Journal cursor filtered or unavailable; possible gap in coverage",
                             flush=True,
                         )
                 yield item
@@ -107,7 +105,7 @@ def read(cursor: str | None, limit: int = BATCH_SIZE) -> list[Entry]:
 
 
 def pending_count(cursor: str | None) -> int:
-    """Count non-ignored journal entries after a cursor."""
+    """Count journal entries at notice level or higher after a cursor."""
     return sum(1 for _ in _journal_entries(cursor, "count"))
 
 

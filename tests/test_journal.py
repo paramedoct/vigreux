@@ -25,12 +25,10 @@ class JournalTest(unittest.TestCase):
         self.addCleanup(popen.stop)
         self.process.wait.return_value = 0
 
-    def test_read_and_count_skip_ignored_sources_and_the_starting_cursor(self) -> None:
+    def test_read_and_count_include_ollama_and_skip_the_starting_cursor(self) -> None:
         self.process.stdout = [
-            journal_line("ignored", "ollama"),
-            journal_line("start"),
-            journal_line("next"),
-            journal_line("ignored-again", "ollama"),
+            journal_line("start", "ollama"),
+            journal_line("next", "ollama"),
             journal_line("last"),
         ]
         with patch("builtins.print") as warning:
@@ -39,18 +37,27 @@ class JournalTest(unittest.TestCase):
             warning.assert_not_called()
         self.process.kill.assert_not_called()
 
+    def test_all_journal_queries_select_notice_and_more_severe_levels(self) -> None:
+        self.process.stdout = []
+        read(None)
+        pending_count("start")
+        read_batch("start")
+        self.assertEqual(self.popen.call_count, 3)
+        for call in self.popen.call_args_list:
+            self.assertIn("--priority=5", call.args[0])
+
     def test_batch_and_backlog_use_one_journal_stream(self) -> None:
         self.process.stdout = [
             journal_line("start"),
             *(journal_line(str(i)) for i in range(BATCH_SIZE)),
-            journal_line("ignored", "ollama"),
+            journal_line("model", "ollama"),
             journal_line("later"),
         ]
         entries, pending = read_batch("start")
         self.assertEqual(
             [item.cursor for item in entries], [str(i) for i in range(BATCH_SIZE)]
         )
-        self.assertEqual(pending, BATCH_SIZE + 1)
+        self.assertEqual(pending, BATCH_SIZE + 2)
         self.popen.assert_called_once()
         self.process.kill.assert_not_called()
 

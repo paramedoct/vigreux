@@ -46,6 +46,11 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(work["summary_remaining"], 0)
         self.assertEqual(work["total_remaining"], 4)
 
+    def test_restart_preserves_ollama_entries(self) -> None:
+        self.store.enqueue([Entry("a", 1, "boot", "ollama", "warning")])
+        restarted = Monitor(self.path, self.client, 0.5)
+        self.assertEqual(restarted.store.queued(), 1)
+
     def test_heartbeat_does_not_commit_anything(self) -> None:
         with self.store.connect() as reader:
             before = reader.execute("PRAGMA data_version").fetchone()[0]
