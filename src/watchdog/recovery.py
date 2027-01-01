@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pwd
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -46,6 +47,8 @@ FIELDS = (
     "SubState",
     "Result",
     "InactiveEnterTimestampMonotonic",
+    "StateChangeTimestampMonotonic",
+    "RestartUSec",
 )
 PROTECTED = {
     "vigreux",
@@ -116,6 +119,17 @@ def control(action: str, unit: str) -> None:
     )
 
 
+def safe_delay(state: Status) -> bool:
+    # Leave time to cancel the pending job. Do not shorten a longer native delay.
+    delay = re.fullmatch(r"([0-9]{1,2})s", state.get("RestartUSec", ""))
+    changed = state.get("StateChangeTimestampMonotonic", "")
+    if not delay or not changed.isdecimal():
+        return False
+    seconds = int(delay[1])
+    elapsed = time.monotonic() - int(changed) / 1e6
+    return 0 <= elapsed < seconds - 1 and seconds < 30
+
+
 def waiting(loop: Loop, state: Status) -> bool:
     invocation = state.get("InvocationID", "")
     return (
@@ -138,7 +152,7 @@ def recover(
 ) -> str:
     unit = loop.unit
     state = show(unit)
-    if not waiting(loop, state) or not eligible(unit, state):
+    if not waiting(loop, state) or not eligible(unit, state) or not safe_delay(state):
         return "ineligible"
     # The per-boot directory is owned by the executor, independent of the dashboard.
     try:
@@ -167,7 +181,8 @@ def recover(
         checked.get("ActiveState") == "active"
         and checked.get("SubState") == "running"
         and checked.get("Result") == "success"
-        and checked.get("NRestarts") == "0"
+        and checked.get("NRestarts") == started.get("NRestarts")
+        and checked.get("NRestarts") in {"0", str(loop.count)}
         and IDENTIFIER.fullmatch(current)
         and current == started.get("InvocationID")
         and current != state["InvocationID"]

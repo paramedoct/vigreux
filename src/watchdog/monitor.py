@@ -14,7 +14,7 @@ from ollama_client import Ollama, OllamaError
 from watchdog.diagnosis import diagnose, evidence, service_cursors
 from watchdog.events import Event, read_events
 from watchdog.loops import Loop, candidates
-from watchdog.recovery import eligible, inspect, waiting
+from watchdog.recovery import eligible, inspect, safe_delay, waiting
 
 logger = logging.getLogger(__name__)
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error, OllamaError)
@@ -67,6 +67,7 @@ class Monitor:
                 and pending.boot == loop.failures[-1].boot
                 and waiting(loop, status)
                 and eligible(unit, status)
+                and safe_delay(status)
             ):
                 self.submit(loop)
                 self.submitted.add(unit)

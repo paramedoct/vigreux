@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -41,6 +42,8 @@ def status(**changes: str) -> dict[str, str]:
         "PartOf": "",
         "Transient": "no",
         "InactiveEnterTimestampMonotonic": "42000",
+        "StateChangeTimestampMonotonic": str(int(time.monotonic() * 1e6)),
+        "RestartUSec": "10s",
         **changes,
     }
 
@@ -90,6 +93,8 @@ class RecoveryTest(unittest.TestCase):
             status(Result="success"),
             status(InvocationID=self.loop.failures[-1].invocation),
             status(Job="432"),
+            status(RestartUSec="1min"),
+            status(StateChangeTimestampMonotonic="0"),
             status(User="root"),
             status(TriggeredBy="worker.timer"),
             status(RequiredBy="other.service"),
@@ -124,3 +129,14 @@ class RecoveryTest(unittest.TestCase):
         )
         self.assertEqual(self.attempt(self.waiting), "suppressed")
         self.assertEqual(self.actions.count("start"), 1)
+
+    def test_stable_when_systemd_keeps_the_previous_counter(self) -> None:
+        active = {**self.running, "NRestarts": "3"}
+        self.assertEqual(
+            self.attempt(self.waiting, self.stopped, self.stopped, active, active),
+            "stable",
+        )
+
+    def test_do_not_race_a_restart_about_to_run(self) -> None:
+        self.assertEqual(self.attempt(status(RestartUSec="100ms")), "ineligible")
+        self.assertEqual(self.actions, [])

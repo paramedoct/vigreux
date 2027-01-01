@@ -4,6 +4,7 @@ Wants=ollama.service vigreux-recovery.socket
 After=ollama.service
 
 [Service]
+Type=exec
 Slice=system-vigreux.slice
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
