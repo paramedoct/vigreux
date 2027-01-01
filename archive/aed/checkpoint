@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=utils/source.sh
+source "$ROOT_DIR/utils/source.sh"
+source_modules \
+  utils/config.sh \
+  utils/time.sh \
+  utils/network.sh \
+  utils/journal.sh \
+  utils/host.sh
+
+main() {
+  [ "$#" -eq 0 ] || { echo 'Usage: ./checkpoint' >&2; return 2; }
+  export LC_ALL=C
+  config_prepare
+  # Defaults consumed by the sourced recipe modules.
+  # shellcheck disable=SC2034
+  SYNC_TIMEOUT=60 CONNECTION_UUID=''
+  if [ -e "$AED_CONFIG_FILE" ]; then
+    config_load "$AED_CONFIG_FILE"
+  fi
+  host_collect_recipe
+  host_recipe_validate
+
+  temporary=$(mktemp "$AED_HOME/.config.XXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  config_write >"$temporary"
+  config_load "$temporary"
+  mv -fT -- "$temporary" "$AED_CONFIG_FILE"
+  trap - EXIT
+  cat -- "$AED_CONFIG_FILE"
+}
+
+main "$@"
