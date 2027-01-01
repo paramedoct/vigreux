@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import pairwise
 
 from watchdog.events import Event
 
@@ -29,31 +28,31 @@ def detect(events: list[Event], now: float) -> list[Loop]:
 
     loops = []
     for unit, history in histories.items():
-        tail = history[-2 * MIN_FAILURES :]
-        if len(tail) < 2 * MIN_FAILURES:
+        last = history[-1]
+        if not 0 <= now - last.at <= FRESH:
             continue
-        last = tail[-1]
-        if not 0 <= now - last.at <= FRESH or now - tail[0].at > WINDOW:
-            continue
-        if any(a.at > b.at for a, b in pairwise(tail)):
-            continue
-        failures = tuple(tail[::2])
-        if len({e.invocation for e in failures}) != MIN_FAILURES:
-            continue
-        if all(
-            failed.kind == "failure"
-            and scheduled.kind == "restart"
-            and failed.invocation == scheduled.invocation
-            and failed.boot == scheduled.boot == last.boot
-            and scheduled.count == expected
-            for failed, scheduled, expected in zip(
-                failures,
-                tail[1::2],
-                range(last.count - MIN_FAILURES + 1, last.count + 1),
-                strict=True,
-            )
-        ):
-            loops.append(Loop(unit, failures, last.count, last.at))
+        # Preserve earlier executions of the same incident. Classification can
+        # take longer than several short automatic restarts.
+        failures: list[Event] = []
+        seen: set[str] = set()
+        end = last.at
+        for i in range(len(history) - 1, 0, -2):
+            failed, scheduled = history[i - 1], history[i]
+            if not (
+                failed.kind == "failure"
+                and scheduled.kind == "restart"
+                and scheduled.count == last.count - len(failures)
+                and failed.invocation == scheduled.invocation
+                and failed.invocation not in seen
+                and failed.boot == scheduled.boot == last.boot
+                and now - WINDOW <= failed.at <= scheduled.at <= end
+            ):
+                break
+            failures.append(failed)
+            seen.add(failed.invocation)
+            end = failed.at
+        if len(failures) >= MIN_FAILURES:
+            loops.append(Loop(unit, tuple(reversed(failures)), last.count, last.at))
     return loops
 
 

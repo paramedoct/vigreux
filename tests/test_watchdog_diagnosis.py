@@ -9,6 +9,7 @@ from memory.topics import Topics
 from ollama_client import Ollama, Reply
 from tests.test_watchdog_loops import cycles
 from watchdog.diagnosis import diagnose, evidence
+from watchdog.events import Event
 from watchdog.loops import detect
 
 
@@ -110,3 +111,32 @@ class DiagnosisTest(unittest.TestCase):
         records = evidence(self.path, self.loop, ["app0", "app1", "app2"])
         assert records
         self.assertIn("Three failures", records.summaries)
+
+    def test_fast_loop_can_use_recent_summary_while_new_failures_queue(self) -> None:
+        self.populate()
+        events = cycles()
+        for i in range(4, 17):
+            events.extend(
+                [
+                    Event(
+                        "a" * 32,
+                        "worker.service",
+                        f"{i:032x}",
+                        f"f{i}",
+                        90 + (i - 3) * 5,
+                        "failure",
+                    ),
+                    Event(
+                        "a" * 32,
+                        "worker.service",
+                        f"{i:032x}",
+                        f"r{i}",
+                        91 + (i - 3) * 5,
+                        "restart",
+                        i,
+                    ),
+                ]
+            )
+        (loop,) = detect(events, 160)
+        self.assertIsNotNone(evidence(self.path, loop, []))
+        self.assertIsNone(evidence(self.path, detect(events[6:], 160)[0], []))

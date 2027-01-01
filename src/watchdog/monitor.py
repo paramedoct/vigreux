@@ -50,7 +50,10 @@ class Monitor:
 
     def check(self, loop: Loop, pending: Event | None, now: float) -> None:
         unit = loop.unit
-        if unit in self.approved and self.approved[unit] not in loop.failures:
+        if unit in self.approved and (
+            self.approved[unit] not in loop.failures
+            or now - self.approved[unit].at > 180
+        ):
             del self.approved[unit]
         if unit not in self.approved and unit in self.next_check:
             return

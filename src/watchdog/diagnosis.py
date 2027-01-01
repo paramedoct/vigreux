@@ -50,7 +50,7 @@ def service_cursors(loop: Loop) -> list[str]:
             "--output-fields=_SYSTEMD_INVOCATION_ID",
             "--lines=6",
             f"_SYSTEMD_UNIT={loop.unit}",
-            *(f"_SYSTEMD_INVOCATION_ID={e.invocation}" for e in loop.failures),
+            *(f"_SYSTEMD_INVOCATION_ID={e.invocation}" for e in loop.failures[-3:]),
         ],
         timeout=10,
     )
@@ -73,10 +73,11 @@ def evidence(path: Path, loop: Loop, related: list[str]) -> Evidence | None:
             (loop.failures[-1].boot, *keys),
         ).fetchall()
     summaries: dict[int, str] = {}
-    logs = []
+    logs: list[str] = []
     anchor = None
     for cursor, source, message, topic, summary, ready in rows:
-        logs.append(f"{source}: {message[:240]}")
+        if len(logs) < 9:
+            logs.append(f"{source}: {message[:240]}")
         if ready and summary and (clean := sanitize_journal_summary(summary)):
             if (
                 anchor is None
@@ -99,7 +100,9 @@ def diagnose(
             key: status.get(key) for key in ("ActiveState", "SubState", "Result")
         },
         "restarts": loop.count,
-        "intervals_sec": [round(b.at - a.at, 1) for a, b in pairwise(loop.failures)],
+        "intervals_sec": [
+            round(b.at - a.at, 1) for a, b in pairwise(loop.failures[-3:])
+        ],
         "summaries": records.summaries,
         "logs": records.logs,
     }
