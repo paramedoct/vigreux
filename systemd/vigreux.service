@@ -1,6 +1,6 @@
 [Unit]
 Description=vigreux service
-Wants=ollama.service
+Wants=ollama.service vigreux-recovery.socket
 After=ollama.service
 
 [Service]
@@ -14,7 +14,9 @@ SupplementaryGroups=video systemd-journal
 DevicePolicy=closed
 DeviceAllow=/dev/vcio rw
 StateDirectory=vigreux
-ExecStart=/usr/local/lib/vigreux/venv/bin/python -B -m web
+RuntimeDirectory=vigreux-control
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/lib/vigreux/venv/bin/python -B -m watchdog
 Restart=on-failure
 
 [Install]

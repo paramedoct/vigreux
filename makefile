@@ -10,6 +10,8 @@ unit_dir := /etc/systemd/system
 command_path := /usr/local/bin/vigreux
 
 service := vigreux.service
+recovery_socket := vigreux-recovery.socket
+recovery_service := vigreux-recovery@.service
 slice := system-vigreux.slice
 dropin_path := /etc/systemd/system/ollama.service.d/90-vigreux-slice.conf
 conf_path := /etc/systemd/journald.conf.d/90-vigreux-volatile.conf
@@ -43,7 +45,8 @@ all:
 		'[Slice]' \
 		"CPUQuota=$$((cpus * 50))%" 'CPUQuotaPeriodSec=20ms' > "$$build_dir/$(slice)"
 	printf '[Service]\nSlice=%s\n' "$(slice)" > "$$build_dir/ollama.conf"
-	install -Dm644 -t "$(unit_dir)" "systemd/$(service)" "$$build_dir/$(slice)"
+	install -Dm644 -t "$(unit_dir)" "systemd/$(service)" \
+		"systemd/$(recovery_socket)" "systemd/$(recovery_service)" "$$build_dir/$(slice)"
 	install -Dm644 "$$build_dir/ollama.conf" "$(dropin_path)"
 	systemctl daemon-reload
 
@@ -66,7 +69,11 @@ clean:
 	if [ -e "$(unit_dir)/$(service)" ]; then
 		systemctl disable --now $(service)
 	fi
-	rm -f -- "$(unit_dir)/$(service)" "$(command_path)"
+	if [ -e "$(unit_dir)/$(recovery_socket)" ]; then
+		systemctl stop $(recovery_socket)
+	fi
+	rm -f -- "$(unit_dir)/$(service)" "$(command_path)" \
+		"$(unit_dir)/$(recovery_socket)" "$(unit_dir)/$(recovery_service)"
 	rm -rf -- "$(app_dir)"
 
 	if [ -e "$(dropin_path)" ]; then

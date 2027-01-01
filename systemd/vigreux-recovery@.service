@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify and handle one VIGREUX recovery request
+
+[Service]
+Type=oneshot
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/local/lib/vigreux/venv/bin/python -I -B -m watchdog.executor
+RuntimeDirectory=vigreux-recovery
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=210
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

@@ -1,0 +1,16 @@
+[Unit]
+Description=VIGREUX recovery requests
+DefaultDependencies=no
+After=vigreux.service
+PartOf=vigreux.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Socket]
+ListenStream=/run/vigreux-control/recovery.sock
+Accept=yes
+SocketGroup=systemd-journal
+SocketMode=0660
+DirectoryMode=0700
+RemoveOnStop=yes
+MaxConnections=1
