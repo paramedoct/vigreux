@@ -96,9 +96,11 @@ class PmicEnergy:
     def __init__(self) -> None:
         self._previous: tuple[float, float] | None = None
         self._joules = 0.0
+        self._measured_seconds = 0.0
         self._partial = False
         self.metrics: dict[str, float | bool | None] = {
             "pmic_power_w": None,
+            "pmic_average_w": None,
             "pmic_energy_wh": None,
             "pmic_energy_partial": False,
         }
@@ -112,7 +114,8 @@ class PmicEnergy:
             if self._previous is not None:
                 then, previous = self._previous
                 elapsed = now - then
-                if elapsed <= 2 * _POWER_INTERVAL:
+                if 0 < elapsed <= 2 * _POWER_INTERVAL:
+                    self._measured_seconds += elapsed
                     self._joules += (previous + watts) * elapsed / 2
                 else:
                     self._partial = True
@@ -121,6 +124,9 @@ class PmicEnergy:
         # Publish all fields together for concurrent dashboard readers.
         self.metrics = {
             "pmic_power_w": watts,
+            "pmic_average_w": (
+                self._joules / self._measured_seconds if self._measured_seconds else None
+            ),
             "pmic_energy_wh": energy,
             "pmic_energy_partial": self._partial,
         }

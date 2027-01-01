@@ -60,7 +60,9 @@ class PmicEnergyTest(unittest.TestCase):
     def test_elapsed_time_and_gaps_are_independent_of_dashboard_reads(self) -> None:
         meter = PmicEnergy()
         meter.record(0, 2)
+        self.assertIsNone(meter.metrics["pmic_average_w"])
         meter.record(6, 4)
+        self.assertEqual(meter.metrics["pmic_average_w"], 3)
         self.assertEqual(meter.metrics["pmic_energy_wh"], 18 / 3600)
         meter.record(11, None)
         self.assertIsNone(meter.metrics["pmic_power_w"])
@@ -68,4 +70,7 @@ class PmicEnergyTest(unittest.TestCase):
         meter.record(21, 2)
         self.assertAlmostEqual(meter.metrics["pmic_energy_wh"], 28 / 3600)
         self.assertTrue(meter.metrics["pmic_energy_partial"])
+        self.assertAlmostEqual(meter.metrics["pmic_average_w"], 28 / 11)
+        meter.record(60, 8)
+        self.assertAlmostEqual(meter.metrics["pmic_average_w"], 28 / 11)
         self.assertIsNone(PmicEnergy().metrics["pmic_energy_wh"])

@@ -24,6 +24,7 @@ RETRY_DELAY = 15
 
 class Monitor:
     def __init__(self, path: Path, client: Ollama, minimum: float) -> None:
+        self._started_at = monotonic()
         self.store = Topics(path, client.embedding_model)
         self.store.sanitize_summaries()
         self.client = client
@@ -208,7 +209,8 @@ class Monitor:
             )
         pending = sum(topic["pending_entries"] for topic in insights["topics"])
         options = self.options
-        metrics = host_metrics(int(monotonic() // 2))
+        now = monotonic()
+        metrics = host_metrics(int(now // 2))
         retry_at = self.retry_at
         return {
             **(feed.select(insights) if feed else insights),
@@ -224,7 +226,11 @@ class Monitor:
             "defaults": asdict(self.defaults),
             "model": self.client.chat_model,
             "embedding_model": self.client.embedding_model,
-            "host_metrics": {**metrics, **self.energy.metrics},
+            "host_metrics": {
+                **metrics,
+                **self.energy.metrics,
+                "service_uptime_seconds": int(now - self._started_at),
+            },
             "processing": {
                 "retry_in": None
                 if retry_at is None
