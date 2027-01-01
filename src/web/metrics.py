@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
+from threading import Event
+from time import monotonic
 
 
 def _pmic_temperature() -> float | None:
@@ -55,3 +57,76 @@ def host_metrics(_sample_interval: int) -> dict[str, int | float | None]:
         except (OSError, ValueError):
             continue
     return metrics
+
+
+# The Pi 5 reports 12 paired output rails plus voltage-only EXT5V and BATT.
+_RAILS = (
+    b"3V7_WL_SW 3V3_SYS 1V8_SYS DDR_VDD2 DDR_VDDQ 1V1_SYS "
+    b"0V8_SW VDD_CORE 3V3_DAC 3V3_ADC 0V8_AON HDMI"
+).split()
+_POWER_INTERVAL = 5.0
+
+
+def pmic_power() -> float | None:
+    try:
+        output = subprocess.check_output(
+            ["/usr/bin/vcgencmd", "pmic_read_adc"],
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    values = {
+        (rail, unit): float(value)
+        for rail, unit, value in re.findall(
+            rb"^\s*(\w+)_([AV])\s+(?:current|volt)\(\d+\)=(\d+(?:\.\d+)?)\2\s*$",
+            output,
+            re.MULTILINE,
+        )
+    }
+    try:
+        return sum(values[rail, b"A"] * values[rail, b"V"] for rail in _RAILS)
+    except KeyError:
+        return None
+
+
+class PmicEnergy:
+    """Integrate PMIC output power for the lifetime of the service."""
+
+    def __init__(self) -> None:
+        self._previous: tuple[float, float] | None = None
+        self._joules = 0.0
+        self._partial = False
+        self.metrics: dict[str, float | bool | None] = {
+            "pmic_power_w": None,
+            "pmic_energy_wh": None,
+            "pmic_energy_partial": False,
+        }
+
+    def record(self, now: float, watts: float | None) -> None:
+        energy = self.metrics["pmic_energy_wh"]
+        if watts is None:
+            self._partial = True
+            self._previous = None
+        else:
+            if self._previous is not None:
+                then, previous = self._previous
+                elapsed = now - then
+                if elapsed <= 2 * _POWER_INTERVAL:
+                    self._joules += (previous + watts) * elapsed / 2
+                else:
+                    self._partial = True
+            self._previous = now, watts
+            energy = self._joules / 3600
+        # Publish all fields together for concurrent dashboard readers.
+        self.metrics = {
+            "pmic_power_w": watts,
+            "pmic_energy_wh": energy,
+            "pmic_energy_partial": self._partial,
+        }
+
+    def run(self, stop: Event) -> None:
+        while not stop.is_set():
+            watts = pmic_power()
+            self.record(monotonic(), watts)
+            stop.wait(_POWER_INTERVAL)

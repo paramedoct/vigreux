@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from web.metrics import host_metrics
+from web.metrics import PmicEnergy, host_metrics, pmic_power
 
 
 class HostMetricsTest(unittest.TestCase):
@@ -38,3 +38,34 @@ class HostMetricsTest(unittest.TestCase):
         metrics = host_metrics(2)
         self.assertIsNone(metrics["sd_used_bytes"])
         self.assertIsNone(metrics["sd_total_bytes"])
+
+
+class PmicEnergyTest(unittest.TestCase):
+    @patch("web.metrics.subprocess.check_output")
+    def test_power_pairs_each_rail_and_ignores_input_voltage(self, command: MagicMock) -> None:
+        rails = (
+            "3V7_WL_SW 3V3_SYS 1V8_SYS DDR_VDD2 DDR_VDDQ 1V1_SYS "
+            "0V8_SW VDD_CORE 3V3_DAC 3V3_ADC 0V8_AON HDMI"
+        ).split()
+        lines = [f"  {name}_A current({i})={i}.0A" for i, name in enumerate(rails)]
+        lines += [f"{name}_V volt({i+12})={i+1}.0V" for i, name in reversed(list(enumerate(rails)))]
+        lines += ["EXT5V_V volt(24)=5.1V", "BATT_V volt(25)=0.0V"]
+        command.return_value = "\n".join(lines).encode()
+        self.assertEqual(pmic_power(), sum(i * (i + 1) for i in range(12)))
+        command.return_value = "\n".join(lines[1:]).encode()
+        self.assertIsNone(pmic_power())
+        command.side_effect = subprocess.TimeoutExpired("vcgencmd", 0.5)
+        self.assertIsNone(pmic_power())
+
+    def test_elapsed_time_and_gaps_are_independent_of_dashboard_reads(self) -> None:
+        meter = PmicEnergy()
+        meter.record(0, 2)
+        meter.record(6, 4)
+        self.assertEqual(meter.metrics["pmic_energy_wh"], 18 / 3600)
+        meter.record(11, None)
+        self.assertIsNone(meter.metrics["pmic_power_w"])
+        meter.record(16, 2)
+        meter.record(21, 2)
+        self.assertAlmostEqual(meter.metrics["pmic_energy_wh"], 28 / 3600)
+        self.assertTrue(meter.metrics["pmic_energy_partial"])
+        self.assertIsNone(PmicEnergy().metrics["pmic_energy_wh"])

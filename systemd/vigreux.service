@@ -9,7 +9,7 @@ DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 UMask=0077
-# Read PMIC temperature through the Raspberry Pi firmware mailbox.
+# Read PMIC temperature and power rails through the Raspberry Pi firmware mailbox.
 SupplementaryGroups=video systemd-journal
 DevicePolicy=closed
 DeviceAllow=/dev/vcio rw

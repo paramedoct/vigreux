@@ -108,12 +108,16 @@ def serve_topics(
     with TopicServer(IPv4Address(host), port, monitor) as server:
         worker = Thread(target=monitor.process, daemon=True, name="journal-topics")
         collector = Thread(target=monitor.collect, name="journal-collector")
-        worker.start()
+        meter = Thread(target=monitor.energy.run, args=(monitor.stop,), name="pmic-energy")
+        meter.start()
         try:
+            worker.start()
             collector.start()
             server.serve_forever()
         finally:
             monitor.shutdown()
+            meter.join()
             if collector.ident is not None:
                 collector.join()
-            worker.join(timeout=2)
+            if worker.ident is not None:
+                worker.join(timeout=2)

@@ -15,7 +15,7 @@ from memory.settings import Settings, load_settings, save_settings
 from memory.topics import Topics
 from ollama_client import Ollama, OllamaError
 from web.feed import TopicFeed
-from web.metrics import host_metrics
+from web.metrics import PmicEnergy, host_metrics
 
 logger = logging.getLogger(__name__)
 FLUSH_INTERVAL = 30
@@ -43,6 +43,7 @@ class Monitor:
         self.retrying = ""
         self.collection_error = ""
         self.stop = Event()
+        self.energy = PmicEnergy()
         self._backlog_lock = Lock()
         self.backlog_entries = 0
         self.current_batch = 0
@@ -223,7 +224,7 @@ class Monitor:
             "defaults": asdict(self.defaults),
             "model": self.client.chat_model,
             "embedding_model": self.client.embedding_model,
-            "host_metrics": metrics,
+            "host_metrics": {**metrics, **self.energy.metrics},
             "processing": {
                 "retry_in": None
                 if retry_at is None
