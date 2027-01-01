@@ -1,10 +1,9 @@
 [Unit]
 Description=vigreux service
-Wants=ollama.service vigreux-recovery.socket
+Wants=ollama.service
 After=ollama.service
 
 [Service]
-Type=exec
 Slice=system-vigreux.slice
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -15,9 +14,7 @@ SupplementaryGroups=video systemd-journal
 DevicePolicy=closed
 DeviceAllow=/dev/vcio rw
 StateDirectory=vigreux
-RuntimeDirectory=vigreux-control
-RuntimeDirectoryMode=0700
-ExecStart=/usr/local/lib/vigreux/venv/bin/python -B -m watchdog
+ExecStart=/usr/local/lib/vigreux/venv/bin/python -B -m web
 Restart=on-failure
 
 [Install]

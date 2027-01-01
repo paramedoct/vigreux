@@ -21,7 +21,7 @@ py-modules = ["commands", "config", "ollama_client"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["memory", "web", "watchdog"]
+include = ["memory", "web"]
 namespaces = false
 
 [tool.setuptools.package-data]
