@@ -14,9 +14,8 @@ import config
 class Settings:
     min_score: float = config.MIN_SCORE
     merge_score: float = 0.75
-    compaction_min_entries: int = 5
     batch_size: int = 128
-    compaction_max_delay: int = 60
+    collection_max_delay: int = 30
     poll_interval: int = 2
     summary_max_chars: int = 600
     message_max_chars: int = 512
@@ -26,9 +25,8 @@ class Settings:
             if type(score) not in (float, int) or not -1 <= score <= 1:
                 raise ValueError("Invalid similarity")
         for value, maximum in (
-            (self.compaction_min_entries, 1000),
             (self.batch_size, 1024),
-            (self.compaction_max_delay, 86400),
+            (self.collection_max_delay, 86400),
             (self.poll_interval, 3600),
             (self.summary_max_chars, 5000),
             (self.message_max_chars, 8192),
@@ -65,6 +63,12 @@ def load_settings(path: Path, defaults: Settings) -> Settings:
     for source in (path, legacy):
         if source.exists():
             payload = json.loads(source.read_text())
+            # Older files used two summary limits and a fixed collection delay.
+            if isinstance(payload, dict) and {
+                "compaction_min_entries", "compaction_max_delay"
+            } <= payload.keys():
+                del payload["compaction_min_entries"], payload["compaction_max_delay"]
+                payload.setdefault("collection_max_delay", defaults.collection_max_delay)
             settings = defaults.updated(payload)
             if len(payload) == 1:
                 # Never lower an existing merge threshold during an upgrade.

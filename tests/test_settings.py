@@ -27,11 +27,11 @@ class SettingsTest(unittest.TestCase):
         for key, bad in (
             ("min_score", True),
             ("merge_score", float("nan")),
-            ("compaction_min_entries", 0),
+            ("collection_max_delay", 0),
             ("batch_size", 1025),
             ("poll_interval", 1.5),
             ("summary_max_chars", "1"),
-            ("compaction_max_delay", -1),
+            ("collection_max_delay", 86401),
             ("message_max_chars", 8193),
             ("unknown", 1),
         ):
@@ -47,8 +47,21 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.monitor.snapshot()["settings"], payload)
         self.assertEqual(json.loads(self.monitor.settings.read_text()), payload)
 
+    def test_existing_settings_keep_collection_defaults_and_ignore_summary_limits(self) -> None:
+        expected = Settings(min_score=0.7, batch_size=64, poll_interval=5)
+        old = asdict(expected)
+        old.pop("collection_max_delay")
+        old.update(compaction_min_entries=5, compaction_max_delay=1)
+        self.monitor.settings.write_text(json.dumps(old))
+        restarted = Monitor(self.path, self.client, 0.55)
+        self.assertEqual(restarted.options, expected)
+        self.assertEqual(restarted.options.collection_max_delay, 30)
+        self.assertEqual(json.loads(self.monitor.settings.read_text()), old)
+        with self.assertRaises(ValueError):
+            restarted.set_settings(old)
+
     def test_api_round_trip_and_restart(self) -> None:
-        payload = asdict(Settings(0.65, 0.85, 9, 256, 100, 4, 512, 1024))
+        payload = asdict(Settings(0.65, 0.85, 256, 100, 4, 512, 1024))
         with TopicServer(IPv4Address("127.0.0.1"), 0, self.monitor) as server:
             for body, status in [({**payload, "batch_size": 0}, 400), (payload, 200)]:
                 connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)

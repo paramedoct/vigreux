@@ -41,7 +41,7 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(work["total_remaining"], 6)
 
         with patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)):
-            self.store.compact_due(self.client, Settings())
+            self.store.compact_pending(self.client, Settings())
         work = self.monitor.snapshot()["processing"]
         self.assertEqual(work["summary_remaining"], 0)
         self.assertEqual(work["total_remaining"], 4)
@@ -87,6 +87,29 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(polls, [(None, 128, 512), ("1", 127, 512), ("2", 128, 512)])
         self.assertEqual(Topics(self.path, "embed").cursor(), "3")
 
+    def test_updated_collection_delay_applies_to_first_buffered_entry(self) -> None:
+        clock = 0.0
+        waits = []
+
+        def wait(seconds):
+            nonlocal clock
+            waits.append((seconds, self.store.cursor()))
+            if len(waits) == 1:
+                clock = 1
+                self.monitor.set_settings(asdict(Settings(collection_max_delay=4, poll_interval=20)))
+            elif len(waits) == 2:
+                clock += seconds
+            else:
+                self.monitor.shutdown()
+
+        with (
+            patch("web.monitor.read_batch", side_effect=[([record("a")], 1), ([], 0)]),
+            patch("web.monitor.monotonic", side_effect=lambda: clock),
+            patch.object(self.monitor._poll, "wait", side_effect=wait),
+        ):
+            self.monitor.collect()
+        self.assertEqual(waits, [(2, None), (3, None), (17, "a")])
+
     def test_full_batch_persisted_before_inference_and_resumed_after_restart(
         self,
     ) -> None:
@@ -118,13 +141,14 @@ class CollectionTest(unittest.TestCase):
         retry = Monitor(self.path, self.client, 0.5)
         with (
             patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 2),
+            patch.object(Ollama, "chat", return_value=Reply('{"summary":"ok"}', 1)),
             patch.object(
-                retry._changed, "wait", side_effect=lambda _: retry.shutdown()
+                retry._changed, "wait", side_effect=retry.shutdown
             ),
         ):
             retry.process()
         topic = self.store.insights()["topics"][0]
-        self.assertEqual((topic["count"], topic["pending_entries"]), (2, 2))
+        self.assertEqual((topic["count"], topic["pending_entries"]), (2, 0))
 
     def test_timeout_splits_in_order_and_preserves_committed_prefix(self) -> None:
         self.store.enqueue([record(k) for k in "abcde"], 0)
@@ -149,14 +173,14 @@ class CollectionTest(unittest.TestCase):
             patch("ollama_client.urlopen", side_effect=respond),
             self.assertRaises(OllamaError),
         ):
-            self.store.compact_due(self.client, Settings())
+            self.store.compact_pending(self.client, Settings())
         self.assertEqual(
             requests, [("abcde", ""), ("ab", ""), ("cde", "first"), ("c", "first")]
         )
         resumed = Topics(self.path, "embed")
         self.assertEqual(resumed.insights()["topics"][0]["pending_entries"], 3)
         with patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)):
-            resumed.compact_due(self.client, Settings())
+            resumed.compact_pending(self.client, Settings())
         with resumed.connect() as db:
             rows = db.execute("SELECT compaction_id FROM entries ORDER BY id")
             self.assertEqual([r[0] for r in rows], [1, 1, 2, 2, 2])
@@ -169,7 +193,7 @@ class CollectionTest(unittest.TestCase):
             patch("ollama_client.urlopen", side_effect=[URLError("offline")]),
             self.assertRaises(OllamaError),
         ):
-            self.store.compact_due(self.client, Settings())
+            self.store.compact_pending(self.client, Settings())
         self.assertEqual(self.store.insights()["topics"][0]["pending_entries"], 3)
 
     def test_waiting_then_retrying_does_not_keep_stale_error(self) -> None:
@@ -193,7 +217,7 @@ class CollectionTest(unittest.TestCase):
             patch.object(
                 self.monitor._changed,
                 "wait",
-                side_effect=lambda _: self.monitor.shutdown(),
+                side_effect=self.monitor.shutdown,
             ),
             patch.object(Ollama, "chat", return_value=Reply('{"summary":"ok"}', 1)),
             self.assertLogs("web.monitor", level="WARNING") as logs,
@@ -227,7 +251,7 @@ class CollectionTest(unittest.TestCase):
             patch.object(
                 self.monitor._changed,
                 "wait",
-                side_effect=lambda _: self.monitor.shutdown(),
+                side_effect=self.monitor.shutdown,
             ),
         ):
             self.monitor.process()
@@ -257,7 +281,7 @@ class CollectionTest(unittest.TestCase):
             patch.object(
                 self.monitor._changed,
                 "wait",
-                side_effect=lambda _: self.monitor.shutdown(),
+                side_effect=self.monitor.shutdown,
             ),
             self.assertLogs("web.monitor", level="WARNING"),
         ):
@@ -265,7 +289,6 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(states, ["", "retry", ""])
 
     def test_slow_second_summary_does_not_lock_out_collection(self) -> None:
-        self.monitor.set_settings(asdict(Settings(compaction_min_entries=1)))
         self.store.enqueue([record("a"), record("b")])
         other = Topics(self.path, "embed")
         calls = 0
@@ -287,7 +310,7 @@ class CollectionTest(unittest.TestCase):
             patch.object(
                 self.monitor._changed,
                 "wait",
-                side_effect=lambda _: self.monitor.shutdown(),
+                side_effect=self.monitor.shutdown,
             ),
         ):
             self.monitor.process()

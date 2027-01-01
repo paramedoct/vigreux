@@ -18,7 +18,6 @@ from web.feed import TopicFeed
 from web.metrics import PmicEnergy, host_metrics
 
 logger = logging.getLogger(__name__)
-FLUSH_INTERVAL = 30
 RETRY_DELAY = 15
 
 
@@ -91,7 +90,7 @@ class Monitor:
     def _collect(self) -> None:
         cursor = self.store.cursor()
         buffer: list[Entry] = []
-        received = deadline = next_poll = 0.0
+        received = buffer_started = next_poll = 0.0
 
         def flush() -> None:
             if buffer:
@@ -112,7 +111,8 @@ class Monitor:
                 try:
                     now = monotonic()
                     if buffer and (
-                        now >= deadline or len(buffer) >= options.batch_size
+                        now >= buffer_started + options.collection_max_delay
+                        or len(buffer) >= options.batch_size
                     ):
                         flush()
                     if now >= next_poll:
@@ -127,7 +127,7 @@ class Monitor:
                         if entries:
                             if not buffer:
                                 received = time()
-                                deadline = monotonic() + FLUSH_INTERVAL
+                                buffer_started = monotonic()
                             buffer.extend(entries)
                             cursor = entries[-1].cursor
                         next_poll = monotonic() + options.poll_interval
@@ -137,7 +137,9 @@ class Monitor:
                             next_poll = 0.0
                             continue
                     self.collection_error = ""
-                    wake = min(deadline, next_poll) if buffer else next_poll
+                    wake = next_poll
+                    if buffer:
+                        wake = min(wake, buffer_started + options.collection_max_delay)
                     self._poll.wait(max(0.0, wake - monotonic()))
                 except (OSError, ValueError, sqlite3.Error) as error:
                     self.collection_error = type(error).__name__
@@ -169,7 +171,7 @@ class Monitor:
                     self.current_batch = min(options.batch_size, self.store.queued())
                     if self.current_batch:
                         self.store.assign(self.client, options.min_score, options)
-                    deadline = self.store.compact_due(
+                    self.store.compact_pending(
                         self.client, options, self._set_current_topic, self._set_split
                     )
                     self.retrying = ""
@@ -177,8 +179,7 @@ class Monitor:
                     self.current_topic_id = None
                     if self.current_batch:
                         continue
-                    delay = None if deadline is None else max(0.0, deadline - time())
-                    self._changed.wait(delay)
+                    self._changed.wait()
                 except (OllamaError, OSError, ValueError, sqlite3.Error) as error:
                     self.retrying = ""
                     self.error = (

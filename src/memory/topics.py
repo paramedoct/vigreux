@@ -277,10 +277,8 @@ class Topics:
         *,
         merge_score: float | None = None,
         summary_max_chars: int = Settings.summary_max_chars,
-        compaction_min_entries: int = 1,
-        compaction_max_delay: int = Settings.compaction_max_delay,
     ) -> int:
-        """Commit journal inputs, centroid changes and due summaries together."""
+        """Commit journal inputs, centroid changes and summaries together."""
         self._validate_assignment(client, threshold)
         if merge_score is None:
             merge_score = threshold
@@ -317,60 +315,40 @@ class Topics:
                     ),
                 )
             self._merge_similar_topics(db, centroids, merge_score, summary_max_chars)
-            self._compact_due(
-                db,
-                client,
-                compaction_min_entries,
-                compaction_max_delay,
-                summary_max_chars,
-                on_compacting,
-            )
+            self._compact_pending(db, client, summary_max_chars, on_compacting)
             db.execute(
                 "UPDATE progress SET cursor=?,checked=?",
                 (entries[-1].cursor, int(time())),
             )
         return len(entries)
 
-    def compact_due(
+    def compact_pending(
         self,
         client: Ollama,
         settings: Settings,
         on_compacting: Callable[[int], None] | None = None,
         on_split: Callable[[bool], None] | None = None,
-    ) -> float | None:
-        """Flush eligible topics during idle periods and return the next deadline."""
+    ) -> None:
+        """Summarize all assigned entries, including work left by a restart."""
         with self.connect() as db:
-            return self._compact_due(
-                db,
-                client,
-                settings.compaction_min_entries,
-                settings.compaction_max_delay,
-                settings.summary_max_chars,
-                on_compacting,
-                on_split,
+            self._compact_pending(
+                db, client, settings.summary_max_chars, on_compacting, on_split
             )
 
-    def _compact_due(
+    def _compact_pending(
         self,
         db: sqlite3.Connection,
         client: Ollama,
-        minimum: int,
-        delay: int,
         max_chars: int,
         on_compacting: Callable[[int], None] | None,
         on_split: Callable[[bool], None] | None = None,
-    ) -> float | None:
+    ) -> None:
         pending = db.execute(
-            """SELECT topic, count(*) AS total, min(pending_since) AS oldest
+            """SELECT topic
                FROM entries WHERE pending_since IS NOT NULL AND topic IS NOT NULL
                GROUP BY topic ORDER BY min(id)"""
         ).fetchall()
-        deadline = None
         for row in pending:
-            due = float(row["oldest"]) + delay
-            if row["total"] < minimum and time() < due:
-                deadline = due if deadline is None else min(deadline, due)
-                continue
             topic_id = row["topic"]
             if on_compacting is not None:
                 on_compacting(topic_id)
@@ -389,7 +367,6 @@ class Topics:
                     batch = CompactionBatch(topic_id, previous)
                     batch.append(entry)
             self._finish_batch(db, client, batch, max_chars, on_split)
-        return deadline
 
     def _finish_batch(
         self,
