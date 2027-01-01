@@ -448,8 +448,8 @@ class TopicViewTest(unittest.TestCase):
 
                     page.click("#settings")
                     preferences = page.locator("#preferences")
-                    expect(preferences.locator("input")).to_have_count(8)
-                    expect(preferences.locator("section")).to_have_count(4)
+                    expect(preferences.locator("input")).to_have_count(7)
+                    expect(preferences.locator("section")).to_have_count(3)
                     expect(preferences.locator("#undo")).to_have_count(0)
                     expect(page.locator("#save")).to_be_disabled()
                     page.fill("#batch_size", "64")
@@ -469,6 +469,7 @@ class TopicViewTest(unittest.TestCase):
                     page.fill("#merge_score", "0.9")
                     page.fill("#batch_size", "64")
                     page.fill("#poll_interval", "7")
+                    page.fill("#collection_max_delay", "12")
                     page.fill("#summary_max_chars", "350")
                     with page.expect_response("**/api/topics?*", timeout=6000):
                         pass
@@ -477,12 +478,13 @@ class TopicViewTest(unittest.TestCase):
                         page.click("#save")
                     self.assertEqual(saved.value.status, 200)
                     expect(preferences).to_be_hidden()
-                    self.assertEqual(len(saved.value.request.post_data_json), 8)
+                    self.assertEqual(len(saved.value.request.post_data_json), 7)
                     restart = Monitor(database, client, 0.5)
                     self.assertEqual(restart.minimum, 0.8)
                     self.assertEqual(restart.options.merge_score, 0.9)
                     self.assertEqual(restart.options.batch_size, 64)
                     self.assertEqual(restart.options.poll_interval, 7)
+                    self.assertEqual(restart.options.collection_max_delay, 12)
                     self.assertEqual(restart.options.summary_max_chars, 350)
 
                     page.set_viewport_size({"width": 320, "height": 780})
@@ -493,6 +495,7 @@ class TopicViewTest(unittest.TestCase):
                     page.click("#reset")
                     expect(page.locator("#minimum")).to_have_value("0.5")
                     expect(page.locator("#batch_size")).to_have_value("128")
+                    expect(page.locator("#collection_max_delay")).to_have_value("30")
                     page.keyboard.press("Escape")
                     self.assertEqual(monitor.options, restart.options)
                     page.click("#settings")

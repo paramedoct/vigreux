@@ -128,18 +128,12 @@
         </section>
         <section>
           <div>
-            <label for="compaction_min_entries">요약 시작 건수 <span>(건)</span></label>
-            <input id="compaction_min_entries" name="compaction_min_entries" type="number" inputmode="numeric" min="1" max="1000" step="1" required>
-          </div>
-          <div>
             <label for="batch_size">회당 수집 건수 <span>(건)</span></label>
             <input id="batch_size" name="batch_size" type="number" inputmode="numeric" min="1" max="1024" step="1" required>
           </div>
-        </section>
-        <section>
           <div>
-            <label for="compaction_max_delay">요약 대기 시간 <span>(초)</span></label>
-            <input id="compaction_max_delay" name="compaction_max_delay" type="number" inputmode="numeric" min="1" max="86400" step="1" required>
+            <label for="collection_max_delay">수집 대기 시간 <span>(초)</span></label>
+            <input id="collection_max_delay" name="collection_max_delay" type="number" inputmode="numeric" min="1" max="86400" step="1" required>
           </div>
           <div>
             <label for="poll_interval">수집 간격 <span>(초)</span></label>
