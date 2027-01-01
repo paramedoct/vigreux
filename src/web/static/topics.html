@@ -40,8 +40,8 @@
         <h2 id="day"></h2>
         <p id="total" aria-live="polite"></p>
       </div>
-      <button id="monitor" aria-expanded="false" aria-controls="metrics host-metrics" aria-label="요약 대기 및 모니터링" aria-describedby="pending">
-        <span>요약 대기</span>
+      <button id="monitor" aria-expanded="false" aria-controls="metrics host-metrics" aria-label="대기 및 모니터링" aria-describedby="pending">
+        <span>대기</span>
         <b id="pending">–</b>
         <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
@@ -56,6 +56,8 @@
       <dl>
         <dt>연결 상태</dt><dd id="connection">연결 중</dd>
         <dt>현재 작업</dt><dd id="work">–</dd>
+        <dt>수집 대기</dt><dd id="collection-queue">–</dd>
+        <dt>분류 대기</dt><dd id="assignment-queue">–</dd>
         <dt>요약 대기</dt><dd id="queue">–</dd>
       </dl>
       <dl>

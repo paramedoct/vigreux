@@ -191,6 +191,8 @@ class TopicViewTest(unittest.TestCase):
                     """INSERT INTO entries(cursor,timestamp,boot,source,message,topic,pending_since)
                        VALUES('a',0,'boot','source','message',1,1)"""
                 )
+            monitor.backlog_entries = 3
+            monitor.store.enqueue([Entry("b", 1, "boot", "source", "message")])
             with TopicServer(IPv4Address("127.0.0.1"), 0, monitor) as server:
                 thread = Thread(target=server.serve_forever)
                 thread.start()
@@ -218,6 +220,11 @@ class TopicViewTest(unittest.TestCase):
                     expect(rows).to_have_count(1)
                     expect(rows.first).to_contain_text("oldest")
                     page.click("#monitor")
+                    expect(page.locator("#monitor span")).to_have_text("대기")
+                    expect(page.locator("#pending")).to_have_text("5건")
+                    expect(page.locator("#collection-queue")).to_have_text("3건")
+                    expect(page.locator("#assignment-queue")).to_have_text("1건")
+                    expect(page.locator("#queue")).to_have_text("토픽 1개 · 로그 1건")
                     page.click("#consolidation-queue button")
                     expect(query).to_have_value("")
                     expect(rows).to_have_count(14)

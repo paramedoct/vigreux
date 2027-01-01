@@ -67,9 +67,10 @@ function monitor(data, queued, previous) {
   else if (work.topic_id) task = `요약 중 #${work.topic_id}`;
   else if (work.batch_entries) task = `처리 중 · ${entries(work.batch_entries)}`;
   byId("work").textContent = task;
-  const remaining = work.consolidation_remaining || queued.reduce((n, t) => n + t.pending_entries, 0);
-  byId("pending").textContent = entries(remaining);
-  byId("queue").textContent = `토픽 ${queued.length}개 · 로그 ${entries(remaining)}`;
+  byId("pending").textContent = entries(work.total_remaining);
+  byId("collection-queue").textContent = entries(work.collection_remaining);
+  byId("assignment-queue").textContent = entries(work.assignment_remaining);
+  byId("queue").textContent = `토픽 ${queued.length}개 · 로그 ${entries(work.summary_remaining)}`;
 }
 
 function append(parent, tag, text) {

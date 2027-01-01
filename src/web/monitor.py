@@ -44,6 +44,7 @@ class Monitor:
         self.retrying = ""
         self.collection_error = ""
         self.stop = Event()
+        self._backlog_lock = Lock()
         self.backlog_entries = 0
         self.current_batch = 0
         self.current_topic_id: int | None = None
@@ -93,8 +94,9 @@ class Monitor:
 
         def flush() -> None:
             if buffer:
-                self.store.enqueue(buffer, received)
-                self.backlog_entries -= len(buffer)
+                with self._backlog_lock:
+                    self.store.enqueue(buffer, received)
+                    self.backlog_entries -= len(buffer)
                 buffer.clear()
                 self._changed.set()
 
@@ -118,7 +120,8 @@ class Monitor:
                             options.batch_size - len(buffer),
                             options.message_max_chars,
                         )
-                        self.backlog_entries = len(buffer) + remaining
+                        with self._backlog_lock:
+                            self.backlog_entries = len(buffer) + remaining
                         self.store.mark_checked()
                         if entries:
                             if not buffer:
@@ -197,9 +200,13 @@ class Monitor:
                     self.current_topic_id = None
 
     def snapshot(self, feed: TopicFeed | None = None) -> dict[str, object]:
-        insights, checked, queued = self.store.snapshot(
-            related_limit=5 if feed else None
-        )
+        # Count buffered records and persisted entries on the same side of a flush.
+        with self._backlog_lock:
+            collection = self.backlog_entries
+            insights, checked, queued = self.store.snapshot(
+                related_limit=5 if feed else None
+            )
+        pending = sum(topic["pending_entries"] for topic in insights["topics"])
         options = self.options
         metrics = host_metrics(int(monotonic() // 2))
         retry_at = self.retry_at
@@ -225,6 +232,10 @@ class Monitor:
                 "retrying": self.retrying,
                 "batch_entries": self.current_batch,
                 "topic_id": self.current_topic_id,
-                "consolidation_remaining": self.backlog_entries + queued,
+                "collection_remaining": collection,
+                "assignment_remaining": queued,
+                "summary_remaining": pending,
+                "total_remaining": collection + queued + pending,
+                "consolidation_remaining": collection + queued,
             },
         }

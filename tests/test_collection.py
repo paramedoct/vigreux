@@ -27,6 +27,25 @@ class CollectionTest(unittest.TestCase):
         self.monitor = Monitor(self.path, self.client, 0.5)
         self.store = self.monitor.store
 
+    def test_summary_completion_reduces_total_with_other_work_pending(self) -> None:
+        self.monitor.backlog_entries = 3
+        self.store.enqueue([record("a"), record("b")], 0)
+        with patch.object(Ollama, "embed_many", return_value=[(1, 0)] * 2):
+            self.store.assign(self.client, 0.5, Settings())
+        self.store.enqueue([record("c")], 0)
+
+        work = self.monitor.snapshot()["processing"]
+        self.assertEqual(work["collection_remaining"], 3)
+        self.assertEqual(work["assignment_remaining"], 1)
+        self.assertEqual(work["summary_remaining"], 2)
+        self.assertEqual(work["total_remaining"], 6)
+
+        with patch.object(Ollama, "chat", return_value=Reply('{"summary":"done"}', 1)):
+            self.store.compact_due(self.client, Settings())
+        work = self.monitor.snapshot()["processing"]
+        self.assertEqual(work["summary_remaining"], 0)
+        self.assertEqual(work["total_remaining"], 4)
+
     def test_heartbeat_does_not_commit_anything(self) -> None:
         with self.store.connect() as reader:
             before = reader.execute("PRAGMA data_version").fetchone()[0]
