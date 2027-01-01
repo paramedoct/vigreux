@@ -59,11 +59,13 @@ def detect(events: list[Event], now: float) -> list[Loop]:
 
 def candidates(events: list[Event], now: float) -> list[tuple[Loop, Event | None]]:
     # A fourth failure can already be waiting for its scheduled restart.
-    last = {event.unit: event for event in events}
+    last = {event.unit: i for i, event in enumerate(events)}
     pending = {
-        unit: e
-        for unit, e in last.items()
-        if e.kind == "failure" and 0 <= now - e.at <= FRESH
+        unit: events[i]
+        for unit, i in last.items()
+        if events[i].kind == "failure" and 0 <= now - events[i].at <= FRESH
     }
-    complete = [e for e in events if e is not pending.get(e.unit)]
+    complete = [
+        e for i, e in enumerate(events) if e.unit not in pending or i != last[e.unit]
+    ]
     return [(loop, pending.get(loop.unit)) for loop in detect(complete, now)]
